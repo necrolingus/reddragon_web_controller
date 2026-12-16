@@ -144,12 +144,22 @@ Every keyboard driver implements a shared TypeScript interface declaring:
 
 ---
 
-## Self-Hosting
+## Self-Hosting & Deployment
 
-Once built (`npm run build`), the app produces a purely static `dist/` directory that can be hosted anywhere over **HTTPS**:
-* **GitHub Pages / Cloudflare Pages / Netlify / Vercel**
-* **Self-hosted Nginx / Caddy / Apache / Docker** (with TLS)
-* **Local dev server** (`http://localhost:5173`, which Chromium treats as a secure context for WebHID)
+Running `npm run build` outputs a purely static `dist/` directory (including self-hosted fonts — zero external CDN requests). Because **WebHID requires a secure context**, host it over **HTTPS** (or `http://localhost` for local use).
+
+### Cloudflare Pages (Recommended)
+In the Cloudflare dashboard, choose **Workers & Pages → Create → Looking to deploy Pages? Get started → Connect to Git**:
+
+* **Production branch:** `main`
+* **Framework preset:** `None`
+* **Build command:** `npm run build`
+* **Build output directory:** `dist`
+* **Environment variable (optional):** `NODE_VERSION` = `24` *(also picked up automatically from [.node-version](./.node-version))*
+
+### Local Development & Other Static Hosts
+* **Local development:** `npm install && npm run dev` → open `http://localhost:5173/` in Chrome or Edge.
+* **GitHub Pages / Nginx / Caddy / Docker:** Build with `npm run build` and serve the static `dist/` folder over HTTPS.
 
 ---
 
