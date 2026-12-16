@@ -14,6 +14,7 @@ Built so you never need to install proprietary Windows-only vendor software (esp
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | **Redragon Castor Pro** (`K631RGB-PRO-BRW`) | 65% (68 keys) | SinoWealth 8051 | `0x258A:0x0049` *(verified)* | SinoWealth HID Feature Reports (`0x05`/`0x06`/`0x08`) | Verified Live |
 | **Redragon Draconic** (`K530W-RGB`) | 60% (61 keys) | EVision VS11K09A-1 / Sonix SN32F248B | `0x0C45:0x5004` *(verified)* | EVision / Sonix Stock HID (`0x04` Output/Input) | Verified Live |
+| **Redragon Kumara** (`K552RGB-1`) | TKL (87 keys) | EVision / Sonix SN32 | `0x0C45:0x5004` *(verified)* | EVision / Sonix Stock HID (`0x04` Output/Input) | Ready for Live Test |
 
 Because these two keyboards use completely different microcontrollers and binary protocols, the app is designed around a **pluggable keyboard driver architecture**, making it straightforward to add more Redragon models over time.
 
@@ -79,17 +80,17 @@ SinoWealth 8051 microcontrollers also expose low-level firmware/bootloader flash
 
 ---
 
-### 2. Redragon Draconic (`K530W-RGB`)
+### 2. Redragon Draconic (`K530W-RGB`) & Kumara (`K552RGB-1`)
 
-#### Verified USB / HID Topology (Windows PnP)
-Captured directly from a connected `K530W-RGB` (`Draconic`):
-* **USB ID:** `VID_0C45&PID_5004&REV_0114` (`Draconic`)
-* **Interface 0 (`MI_00`):** Standard Boot Keyboard (`UP:0001 / U:0006`) — remains bound to Windows keyboard input.
-* **Interface 1 (`MI_01`):** Exposes NKRO keyboard, system/consumer controls, and **`Col04`: Vendor-Defined (`UP:FF1C / U:0092`)**.
+#### Verified USB / HID Topology
+Both boards share the stock EVision / Sonix `0x0C45:0x5004` protocol on **`Usage Page 0xFF1C / Usage 0x0092`** (Report `0x04`, 63-byte Output & Input payloads):
+* **Draconic (`K530W-RGB`):** `VID_0C45&PID_5004` (`productName: "Draconic"`), 61-key 60% ANSI layout (bottom-row LEDs: `105, 106, 107, 111, 114, 115, 117, 118`).
+* **Kumara (`K552RGB-1`):** `VID_0C45&PID_5004` (`productName: "USB DEVICE"`), 87-key TKL ANSI layout (`Esc=0`, `F1..F12=1..12`, `PrtSc/ScrLk/Pause=14..16`, `Space=108, RAlt=109, Fn=110, Menu=111, RCtrl=113, Up=99, Left/Down/Right=119..121`).
+* **Auto-Detection + Manual Switcher:** The app distinguishes `Draconic` vs `Kumara` via `productName` and also offers a one-click **EVision Layout** toggle (`Draconic 60%` | `Kumara K552 TKL`) when any `0x0C45:0x5004` board is connected.
 * **Protocol:** Stock EVision / Sonix 64-byte HID Output/Input Reports on **Report ID `0x04`** with 16-bit LE checksum (referenced in OpenRGB's `EVisionKeyboardController` and `dokutan/rgb_keyboard`).
   * Supports **19 built-in hardware effects** with **full 24-bit RGB color**, Rainbow/Random toggle, Left/Right direction, Brightness (`0–4`), and Speed (`0–4`), auto-saved onboard.
-  * Supports **61-key 24-bit Custom Per-Key RGB** (`0x11` write / `0x10` read, Custom Mode `0x14`), using EVision's 6×21 LED matrix stride (`ledIndex = 21 * (row + 1) + col`; bottom row: `105, 106, 107, 111, 114, 115, 117, 118`).
-  * **No custom firmware required:** Preserves Bluetooth and eliminates flashing risk.
+  * Supports **24-bit Custom Per-Key RGB** (`0x11` write / `0x10` read, Custom Mode `0x14`) with non-destructive 10%-step brightness scaling.
+  * **No custom firmware required:** Preserves Bluetooth on the Draconic and eliminates flashing risk.
   * **No volatile Direct Mode:** Unlike the Castor Pro's RAM-only Report `0x08`, EVision's `0x11` writes directly to onboard Custom memory, so per-key changes are applied explicitly on Save to avoid unnecessary flash wear.
 
 ---

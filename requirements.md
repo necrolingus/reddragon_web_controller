@@ -58,12 +58,14 @@ Living specification for **Redragon Web Controller**. Updated as requirements ev
 
 ---
 
-## 5. Phase 3 — Second Keyboard (`Draconic K530W-RGB`)
+## 5. Phase 3 — Additional Keyboards (`Draconic K530W-RGB` & `Kumara K552RGB-1`)
 
-* `[x]` **R5.1 — Live Hardware Discovery:** Verified `Draconic` via Windows PnP: `VID 0x0C45 / PID 0x5004 (REV_0114)`, `MI_00` boot keyboard, `MI_01 / Col04` vendor-defined collection on `Usage Page 0xFF1C / Usage 0x0092`.
+* `[x]` **R5.1 — Draconic Live Hardware Discovery:** Verified `Draconic` via Windows PnP: `VID 0x0C45 / PID 0x5004 (REV_0114)`, `MI_00` boot keyboard, `MI_01 / Col04` vendor-defined collection on `Usage Page 0xFF1C / Usage 0x0092`.
 * `[x]` **R5.2 — Stock-Firmware EVision/Sonix Driver:** Verified on live hardware — EVision Report `0x04` Output/Input driver (`0x01`/`0x02`/`0x05`/`0x06`/`0x10`/`0x11`) with 19 hardware modes, 24-bit color, direction, rainbow, and per-key Custom Mode (`0x14`), preserving Bluetooth.
 * `[x]` **R5.3 — Visual 60% Keyboard Layout (K530W-RGB):** Verified all 61 keys on live hardware (`src/layouts/k530-60.ts`, including bottom-row indices `105, 106, 107, 111, 114, 115, 117, 118`).
 * `[x]` **R5.4 — Shared UI Parity:** Verified on live hardware across Hardware Effects, Per-Key Studio (with 10%-step brightness scaling), Presets, and Inspector tabs.
+* `[x]` **R5.5 — Kumara (`K552RGB-1`) Descriptor Discovery:** Verified via live WebHID Inspector JSON: `VID 0x0C45 / PID 0x5004` (`productName: "USB DEVICE"`), `Usage Page 0xFF1C / Usage 0x0092`, Report `0x04` (63B Output + 63B Input) — identical EVision protocol to Draconic.
+* `[~]` **R5.6 — Visual 87-Key TKL Layout & Auto-Detection (K552RGB-1):** Implemented 87-key TKL layout (`src/layouts/k552-tkl.ts`, verified against OpenRGB `matrix_map` & SonixQMK `k552/rev2/config_led.c`), `productName` auto-detection, one-click EVision layout switcher, and starter presets — ready for live test on brother's Kumara.
 
 ---
 
@@ -88,3 +90,4 @@ Living specification for **Redragon Web Controller**. Updated as requirements ev
 | 2026-12-16 | Castor Pro Live RGB Write & Power-Cycle Test | **Verified live:** Windows WebHID `0x83` settings read returns 262B (`06 83 C6 ...`); fixed parser to handle 262B & 1032B replies. Live Direct Mode (`0x08`), Hardware Effects (`0xC600`), and Persistent Per-Key (`0xCC00`/`0xD000`) all work and survive USB unplug/replug. |
 | 2026-12-16 | Draconic (`K530W-RGB`) Live RGB & Per-Key Test | **Verified live:** Hardware modes (19 effects, 24-bit RGB, direction, rainbow) and all 61 per-key LEDs work on stock firmware (`Space=111, RAlt=114, Fn1=115, Fn2=117, RCtrl=118`). Added 0–100% (10% step) non-destructive per-key brightness slider for both keyboards. |
 | 2026-12-16 | UI Typography & Toast Polish | Bundled self-hosted `Chakra Petch` (headings), `Public Sans` (UI), and `IBM Plex Mono` (mono/hex) via Fontsource; replaced inline banner with floating bottom-right toast stack (zero layout shift). |
+| 2026-12-16 | Kumara (`K552RGB-1`) WebHID Discovery | **Verified via Inspector JSON:** `0x0C45:0x5004` (`"USB DEVICE"`), `UP 0xFF1C / U 0x0092`, Report `0x04` 63B Output/Input — identical EVision protocol to Draconic. Added 87-key TKL layout (`k552-tkl.ts`), auto-detect, and EVision layout switcher. |

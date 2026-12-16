@@ -1,4 +1,5 @@
 import { K530_VISUAL_LAYOUT } from '../layouts/k530-60';
+import { K552_VISUAL_LAYOUT } from '../layouts/k552-tkl';
 import { K631_VISUAL_LAYOUT } from '../layouts/k631-65';
 import type { VisualKeyboardLayout } from '../layouts/types';
 
@@ -97,6 +98,7 @@ export class PresetStore {
   private starters: SavedPreset[] = [
     ...buildStartersForLayout(K631_VISUAL_LAYOUT),
     ...buildStartersForLayout(K530_VISUAL_LAYOUT),
+    ...buildStartersForLayout(K552_VISUAL_LAYOUT),
   ];
 
   constructor() {

@@ -20,7 +20,8 @@ import {
   K631_PALETTE,
   type K631BoardState,
 } from '../drivers/sinowealth-k631/protocol';
-import { K530_VISUAL_LAYOUT } from '../layouts/k530-60';
+import { K530_KEYS, K530_VISUAL_LAYOUT } from '../layouts/k530-60';
+import { K552_KEYS, K552_VISUAL_LAYOUT, type EVisionKey } from '../layouts/k552-tkl';
 import { K631_VISUAL_LAYOUT } from '../layouts/k631-65';
 import type { KeyGroup, VisualKeyboardLayout } from '../layouts/types';
 import { PresetStore, type SavedPreset } from '../presets/preset-store';
@@ -28,7 +29,8 @@ import { KeyboardView, type PaintTool } from './keyboard-view';
 import { ToastManager, type ToastKind } from './toast';
 
 type AppTab = 'effects' | 'perkey' | 'inspector';
-type KeyboardModelId = 'redragon-k631-pro' | 'redragon-k530w-rgb';
+type KeyboardModelId = 'redragon-k631-pro' | 'redragon-k530w-rgb' | 'redragon-k552-tkl';
+type EVisionModelId = 'redragon-k530w-rgb' | 'redragon-k552-tkl';
 
 const QUICK_SWATCHES = [
   '#ef4444',
@@ -85,6 +87,7 @@ export class RedragonStudioApp {
 
   private activeTab: AppTab = 'effects';
   private previewModel: KeyboardModelId = 'redragon-k631-pro';
+  private evisionLayoutOverride: EVisionModelId | null = null;
   private lastConnectedDevice: HIDDevice | null = null;
   private k631State: K631BoardState | null = null;
   private k530State: EVisionBoardState | null = null;
@@ -107,6 +110,7 @@ export class RedragonStudioApp {
   private perKeyByModel: Record<KeyboardModelId, Record<string, string>> = {
     'redragon-k631-pro': {},
     'redragon-k530w-rgb': {},
+    'redragon-k552-tkl': {},
   };
   private undoStack: Array<Record<string, string>> = [];
   private redoStack: Array<Record<string, string>> = [];
@@ -132,8 +136,8 @@ export class RedragonStudioApp {
     this.k530 = new EVisionK530Protocol(hid);
     this.presets = new PresetStore();
 
-    // Seed both models with starter presets so the visual studio looks great immediately
-    for (const modelId of ['redragon-k631-pro', 'redragon-k530w-rgb'] as const) {
+    // Seed all models with starter presets so the visual studio looks great immediately
+    for (const modelId of ['redragon-k631-pro', 'redragon-k530w-rgb', 'redragon-k552-tkl'] as const) {
       const starters = this.presets.list(modelId);
       if (starters[0]?.perKeyColors) {
         this.perKeyByModel[modelId] = { ...starters[0].perKeyColors };
@@ -145,15 +149,17 @@ export class RedragonStudioApp {
         this.lastConnectedDevice = state.activeDevice;
         this.k631State = null;
         this.k530State = null;
+        this.evisionLayoutOverride = null;
         this.k631.resetBackup();
         this.undoStack = [];
         this.redoStack = [];
 
-        if (state.activeDevice && state.activeMeta?.id === 'redragon-k631-pro') {
+        const matchedId = state.activeMeta?.id;
+        if (state.activeDevice && matchedId === 'redragon-k631-pro') {
           this.previewModel = 'redragon-k631-pro';
           void this.syncFromKeyboard(true);
-        } else if (state.activeDevice && state.activeMeta?.id === 'redragon-k530w-rgb') {
-          this.previewModel = 'redragon-k530w-rgb';
+        } else if (state.activeDevice && (matchedId === 'redragon-k530w-rgb' || matchedId === 'redragon-k552-tkl')) {
+          this.previewModel = matchedId;
           void this.syncFromKeyboard(true);
         }
       }
@@ -161,14 +167,27 @@ export class RedragonStudioApp {
     });
   }
 
+  private isEVisionModel(model: KeyboardModelId): model is EVisionModelId {
+    return model === 'redragon-k530w-rgb' || model === 'redragon-k552-tkl';
+  }
+
+  private getEVisionKeys(model: EVisionModelId): EVisionKey[] {
+    return model === 'redragon-k552-tkl' ? K552_KEYS : K530_KEYS;
+  }
+
   private getCurrentModel(state = this.hid.getState()): KeyboardModelId {
     const id = state.activeMeta?.id;
-    if (id === 'redragon-k631-pro' || id === 'redragon-k530w-rgb') return id;
+    if (id === 'redragon-k631-pro') return id;
+    if (id === 'redragon-k530w-rgb' || id === 'redragon-k552-tkl') {
+      return this.evisionLayoutOverride ?? id;
+    }
     return this.previewModel;
   }
 
   private getCurrentLayout(model = this.getCurrentModel()): VisualKeyboardLayout {
-    return model === 'redragon-k530w-rgb' ? K530_VISUAL_LAYOUT : K631_VISUAL_LAYOUT;
+    if (model === 'redragon-k530w-rgb') return K530_VISUAL_LAYOUT;
+    if (model === 'redragon-k552-tkl') return K552_VISUAL_LAYOUT;
+    return K631_VISUAL_LAYOUT;
   }
 
   private getPerKeyColors(model = this.getCurrentModel()): Record<string, string> {
@@ -181,7 +200,10 @@ export class RedragonStudioApp {
 
   private isSupportedConnected(state = this.hid.getState()): boolean {
     const id = state.activeMeta?.id;
-    return Boolean(state.activeDevice?.opened && (id === 'redragon-k631-pro' || id === 'redragon-k530w-rgb'));
+    return Boolean(
+      state.activeDevice?.opened &&
+        (id === 'redragon-k631-pro' || id === 'redragon-k530w-rgb' || id === 'redragon-k552-tkl'),
+    );
   }
 
   private showToast(text: string, kind: ToastKind = 'info'): void {
@@ -228,7 +250,7 @@ export class RedragonStudioApp {
             : (K631_MODES.find((m) => m.id === st.modeId)?.label ?? `Mode #${st.modeId}`);
           this.showToast(`Synced Castor Pro: ${label}`, 'ok');
         }
-      } else if (model === 'redragon-k530w-rgb') {
+      } else if (this.isEVisionModel(model)) {
         const st = await this.k530.readState();
         this.k530State = st;
         this.k530Brightness = st.brightness;
@@ -239,16 +261,17 @@ export class RedragonStudioApp {
         if (!st.isPerKey) {
           this.k530ModeId = st.modeId;
         } else {
-          const stored = await this.k530.readPerKeyColors();
+          const stored = await this.k530.readPerKeyColors(this.getEVisionKeys(model));
           if (Object.keys(stored).length > 0) {
             this.setPerKeyColors(stored, model);
           }
         }
         if (!silent) {
+          const modelName = model === 'redragon-k552-tkl' ? 'Kumara K552' : 'Draconic';
           const label = st.isPerKey
             ? 'Custom (Per-Key)'
             : (EVISION_MODES.find((m) => m.id === st.modeId)?.label ?? `Mode 0x${st.modeId.toString(16)}`);
-          this.showToast(`Synced Draconic: ${label}`, 'ok');
+          this.showToast(`Synced ${modelName}: ${label}`, 'ok');
         }
       }
     });
@@ -282,7 +305,7 @@ export class RedragonStudioApp {
         ? 'Onboard: Self-Define (Per-Key)'
         : `Onboard: ${K631_MODES.find((m) => m.id === this.k631State?.modeId)?.label ?? 'Unknown'}`;
     }
-    if (model === 'redragon-k530w-rgb' && this.k530State) {
+    if (this.isEVisionModel(model) && this.k530State) {
       return this.k530State.isPerKey
         ? 'Onboard: Custom (Per-Key)'
         : `Onboard: ${EVISION_MODES.find((m) => m.id === this.k530State?.modeId)?.label ?? 'Unknown'}`;
@@ -377,9 +400,18 @@ export class RedragonStudioApp {
                   <span class="small muted">Preview:</span>
                   <button class="btn btn-sm ${model === 'redragon-k631-pro' ? 'btn-primary' : 'btn-secondary'}" data-action="switch-preview" data-model="redragon-k631-pro">Castor Pro (65%)</button>
                   <button class="btn btn-sm ${model === 'redragon-k530w-rgb' ? 'btn-primary' : 'btn-secondary'}" data-action="switch-preview" data-model="redragon-k530w-rgb">Draconic (60%)</button>
+                  <button class="btn btn-sm ${model === 'redragon-k552-tkl' ? 'btn-primary' : 'btn-secondary'}" data-action="switch-preview" data-model="redragon-k552-tkl">Kumara K552 (TKL)</button>
                 </div>
               `
-              : ''
+              : this.isEVisionModel(model)
+                ? `
+                  <div class="model-switch">
+                    <span class="small muted">EVision Layout:</span>
+                    <button class="btn btn-sm ${model === 'redragon-k530w-rgb' ? 'btn-primary' : 'btn-secondary'}" data-action="switch-evision-layout" data-model="redragon-k530w-rgb">Draconic (60%)</button>
+                    <button class="btn btn-sm ${model === 'redragon-k552-tkl' ? 'btn-primary' : 'btn-secondary'}" data-action="switch-evision-layout" data-model="redragon-k552-tkl">Kumara K552 (TKL)</button>
+                  </div>
+                `
+                : ''
           }
         </div>
 
@@ -430,7 +462,7 @@ export class RedragonStudioApp {
         <div class="connect-callout">
           <div>
             <strong>No supported keyboard connected yet.</strong>
-            <p class="muted small">Plug your <strong>Castor Pro (K631 Pro)</strong> or <strong>Draconic (K530W-RGB)</strong> in via USB-C and click <strong>Connect Redragon</strong>.</p>
+            <p class="muted small">Plug your <strong>Castor Pro (K631 Pro)</strong>, <strong>Draconic (K530W-RGB)</strong>, or <strong>Kumara (K552RGB-1)</strong> in via USB and click <strong>Connect Redragon</strong>.</p>
           </div>
           ${
             state.connectedDevices.length > 0
@@ -441,8 +473,8 @@ export class RedragonStudioApp {
       `
       : '';
 
-    return callout + (model === 'redragon-k530w-rgb'
-      ? this.renderK530Effects(connected)
+    return callout + (this.isEVisionModel(model)
+      ? this.renderK530Effects(model, connected)
       : this.renderK631Effects(connected));
   }
 
@@ -554,16 +586,17 @@ export class RedragonStudioApp {
     `;
   }
 
-  private renderK530Effects(connected: boolean): string {
+  private renderK530Effects(model: EVisionModelId, connected: boolean): string {
     const modeSpec = EVISION_MODES.find((m) => m.id === this.k530ModeId) ?? EVISION_MODES[5];
+    const titleName = model === 'redragon-k552-tkl' ? 'Kumara K552' : 'Draconic K530W';
 
     return `
       <div class="effects-grid-layout">
         <section class="card">
           <div class="card-header">
-            <h2>Draconic K530W — Built-In EVision Effects (${EVISION_MODES.length})</h2>
+            <h2>${titleName} — Built-In EVision Effects (${EVISION_MODES.length})</h2>
             <span class="badge ${connected ? 'badge-ok' : 'badge-muted'}">
-              ${connected ? 'Draconic Ready' : 'Preview Only'}
+              ${connected ? `${titleName} Ready` : 'Preview Only'}
             </span>
           </div>
           <div class="mode-grid">
@@ -652,7 +685,7 @@ export class RedragonStudioApp {
 
           <div class="action-stack">
             <button type="button" class="btn btn-primary btn-lg" data-action="apply-k530-mode" ${!connected || this.busy ? 'disabled' : ''}>
-              ${this.busy ? 'Saving to Draconic...' : 'Apply & Save to Keyboard Memory'}
+              ${this.busy ? `Saving to ${titleName}...` : 'Apply & Save to Keyboard Memory'}
             </button>
             <div class="btn-row">
               <button type="button" class="btn btn-secondary btn-sm" data-action="save-hardware-preset">Save as Preset</button>
@@ -712,10 +745,12 @@ export class RedragonStudioApp {
         <div class="zone-bar">
           <span class="small muted">Quick Paint:</span>
           <button class="btn btn-sm btn-secondary" data-action="paint-zone" data-zone="all">All Keys</button>
+          ${layout.keys.some((k) => k.groups.includes('fnrow')) ? `<button class="btn btn-sm btn-secondary" data-action="paint-zone" data-zone="fnrow">F-Row</button>` : ''}
           <button class="btn btn-sm btn-secondary" data-action="paint-zone" data-zone="wasd">WASD</button>
           <button class="btn btn-sm btn-secondary" data-action="paint-zone" data-zone="arrows">Arrows</button>
           <button class="btn btn-sm btn-secondary" data-action="paint-zone" data-zone="numbers">Numbers</button>
           <button class="btn btn-sm btn-secondary" data-action="paint-zone" data-zone="modifiers">Modifiers</button>
+          ${layout.keys.some((k) => k.groups.includes('nav')) ? `<button class="btn btn-sm btn-secondary" data-action="paint-zone" data-zone="nav">Nav</button>` : ''}
           <button class="btn btn-sm btn-ghost" data-action="clear-all-keys">Clear All (Off)</button>
         </div>
 
@@ -851,10 +886,10 @@ export class RedragonStudioApp {
                 }
 
                 ${
-                  connected && model === 'redragon-k530w-rgb'
+                  connected && this.isEVisionModel(model)
                     ? `
                       <div class="subsection">
-                        <h3>Draconic EVision LED Matrix Probe</h3>
+                        <h3>EVision LED Matrix Probe</h3>
                         <p class="small muted">Lights a single raw LED index (0–125) bright white to verify or fine-tune any key's matrix index.</p>
                         <div class="btn-row">
                           <button class="btn btn-sm btn-secondary" data-action="probe-step" data-delta="-1" ${this.busy ? 'disabled' : ''}>-1</button>
@@ -1066,6 +1101,19 @@ export class RedragonStudioApp {
       });
     });
 
+    this.root.querySelectorAll<HTMLButtonElement>('[data-action="switch-evision-layout"]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const next = btn.dataset.model as EVisionModelId;
+        if (next && next !== model) {
+          this.evisionLayoutOverride = next;
+          this.undoStack = [];
+          this.redoStack = [];
+          this.render(this.hid.getState());
+          this.showToast(`Switched EVision layout to ${next === 'redragon-k552-tkl' ? 'Kumara K552 (TKL)' : 'Draconic (60%)'}.`, 'info');
+        }
+      });
+    });
+
     this.root.querySelectorAll<HTMLButtonElement>('[data-tab]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const nextTab = btn.dataset.tab as AppTab;
@@ -1169,7 +1217,8 @@ export class RedragonStudioApp {
         });
         this.k530State = updated;
         const label = EVISION_MODES.find((m) => m.id === this.k530ModeId)?.label ?? 'Mode';
-        this.showToast(`Applied & saved "${label}" to Draconic onboard memory!`, 'ok');
+        const modelName = model === 'redragon-k552-tkl' ? 'Kumara K552' : 'Draconic';
+        this.showToast(`Applied & saved "${label}" to ${modelName} onboard memory!`, 'ok');
       });
     });
 
@@ -1327,7 +1376,7 @@ export class RedragonStudioApp {
         const stored =
           model === 'redragon-k631-pro'
             ? await this.k631.readPerKeyColors(0)
-            : await this.k530.readPerKeyColors();
+            : await this.k530.readPerKeyColors(this.getEVisionKeys(model));
         this.pushUndo(this.getPerKeyColors(model));
         this.setPerKeyColors(stored, model);
         this.perKeyBrightness = 100;
@@ -1345,11 +1394,13 @@ export class RedragonStudioApp {
           );
           this.showToast(`Saved per-key layout (${this.perKeyBrightness}%) to Castor Pro flash & verified!`, 'ok');
         } else {
+          const modelName = model === 'redragon-k552-tkl' ? 'Kumara K552' : 'Draconic';
           this.k530State = await this.k530.savePerKeyColors(
+            this.getEVisionKeys(model),
             this.getPerKeyColors(model),
             this.perKeyBrightness,
           );
-          this.showToast(`Saved per-key layout (${this.perKeyBrightness}%) to Draconic Custom Mode!`, 'ok');
+          this.showToast(`Saved per-key layout (${this.perKeyBrightness}%) to ${modelName} Custom Mode!`, 'ok');
         }
       });
     });

@@ -1,5 +1,5 @@
 import type { HidManager } from '../../core/hid-manager';
-import { K530_KEYS, K530_KEY_BY_LED } from '../../layouts/k530-60';
+import type { EVisionKey } from '../../layouts/k552-tkl';
 import { hexToRgb, rgbToHex } from '../sinowealth-k631/protocol';
 
 /**
@@ -242,10 +242,11 @@ export class EVisionK530Protocol {
   }
 
   /** Reads stored custom per-key RGB table (7 chunks of 54 bytes via Command 0x10). */
-  async readPerKeyColors(): Promise<Record<string, string>> {
+  async readPerKeyColors(keys: EVisionKey[]): Promise<Record<string, string>> {
     return this.enqueue(async () => {
       const totalBytes = EVISION_LED_COUNT * 3; // 378
       const raw = new Uint8Array(totalBytes);
+      const keyByLed = new Map(keys.map((k) => [k.ledIndex, k]));
 
       await this.begin();
       for (let offset = 0; offset < totalBytes; offset += EVISION_COLOR_CHUNK_SIZE) {
@@ -263,7 +264,7 @@ export class EVisionK530Protocol {
 
       const result: Record<string, string> = {};
       for (let ledIdx = 0; ledIdx < EVISION_LED_COUNT; ledIdx++) {
-        const key = K530_KEY_BY_LED.get(ledIdx);
+        const key = keyByLed.get(ledIdx);
         if (!key) continue;
         const r = raw[ledIdx * 3 + 0];
         const g = raw[ledIdx * 3 + 1];
@@ -281,14 +282,18 @@ export class EVisionK530Protocol {
    * switches the keyboard to Custom Mode (0x14). Automatically saved onboard.
    * `brightnessPct` (0..100) scales per-key RGB values cleanly in fine increments.
    */
-  async savePerKeyColors(keyColors: Record<string, string>, brightnessPct = 100): Promise<EVisionBoardState> {
+  async savePerKeyColors(
+    keys: EVisionKey[],
+    keyColors: Record<string, string>,
+    brightnessPct = 100,
+  ): Promise<EVisionBoardState> {
     return this.enqueue(async () => {
       const clampedPct = Math.max(0, Math.min(100, brightnessPct));
       const scale = clampedPct / 100;
       const totalBytes = EVISION_LED_COUNT * 3; // 378
       const raw = new Uint8Array(totalBytes);
 
-      for (const key of K530_KEYS) {
+      for (const key of keys) {
         const hex = keyColors[key.id];
         if (!hex) continue;
         const { r, g, b } = hexToRgb(hex);
