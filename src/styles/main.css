@@ -181,6 +181,40 @@ h3 {
   cursor: pointer;
 }
 
+.btn-github {
+  text-decoration: none;
+  color: var(--text);
+}
+
+.icon-github {
+  display: block;
+  flex-shrink: 0;
+}
+
+.app-footer {
+  margin-top: 28px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border);
+  text-align: center;
+}
+
+.app-footer p {
+  margin: 0;
+  line-height: 1.6;
+}
+
+.app-footer a {
+  color: #cbd5e1;
+  text-decoration: none;
+  border-bottom: 1px dotted rgba(203, 213, 225, 0.4);
+  transition: color 0.14s ease, border-color 0.14s ease;
+}
+
+.app-footer a:hover {
+  color: #fff;
+  border-bottom-color: var(--accent);
+}
+
 /* Floating bottom-right toast stack (zero layout shift) */
 .toast-stack {
   position: fixed;

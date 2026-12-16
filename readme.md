@@ -153,8 +153,14 @@ Once built (`npm run build`), the app produces a purely static `dist/` directory
 
 ---
 
-## References & Prior Art
+## Credits & Acknowledgements
 
-* **SinoWealth `258A:0049` / Castor Pro:** `k631` Linux/OpenRGB suite (Mohamed Slimani / `slimani.dev`), `Sinodragon`, `sinowealth-kb-tool`
-* **EVision / Sonix (`0x0C45`) / Draconic K530:** OpenRGB `EVisionKeyboardController`, `dokutan/rgb_keyboard`, `pavanad/openredragon`, `MartinNievas/K530`
+This project builds on reverse-engineering and open-source protocol documentation generously shared by the community:
+
+* **[Mohamed Slimani (`slimani-dev/k631`)](https://github.com/slimani-dev/k631)** *(MIT License)* — Extensive reverse-engineering of the **Redragon Castor K631 PRO** (`258A:0049` SinoWealth 8051) HID Feature Report protocol (`0x05`, `0x06`, `0x08`), `0xC600` settings page offsets, `0xCC00`/`0xD000` planar per-key frames, and the 68-key LED slot/table mapping.
+* **[OpenRGB (`EVisionKeyboardController`)](https://gitlab.com/CalcProgrammer1/OpenRGB)** by Adam Honse & contributors — Documentation and reference implementation of the stock EVision/Sonix `0x0C45:0x5004` (`0xFF1C`) Report `0x04` lighting protocol.
+* **[dokutan (`dokutan/rgb_keyboard`)](https://github.com/dokutan/rgb_keyboard)** — Documentation of EVision settings read-back (`0x05`), mode/direction/speed packet formats, and profile layout.
+* **[SonixQMK (`SonixQMK/qmk_firmware`)](https://github.com/SonixQMK/qmk_firmware)** — Redragon K530 hardware LED switch-matrix reference (`keyboards/redragon/k530/config_led.c`), used to map the exact 60% bottom-row LED indices.
 * **Web Standard:** [W3C WebHID API](https://wicg.github.io/webhid/)
+
+Repository: [github.com/necrolingus/reddragon_web_controller](https://github.com/necrolingus/reddragon_web_controller)
