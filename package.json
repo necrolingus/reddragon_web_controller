@@ -1,0 +1,21 @@
+{
+  "name": "reddragon-web-controller",
+  "version": "0.1.0",
+  "private": true,
+  "description": "100% client-side WebHID RGB controller for Redragon keyboards",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@fontsource/chakra-petch": "^5.3.1",
+    "@fontsource/ibm-plex-mono": "^5.3.2",
+    "@fontsource/public-sans": "^5.3.1",
+    "@types/w3c-web-hid": "^1.0.0",
+    "typescript": "^5.8.2",
+    "vite": "^6.2.0"
+  }
+}

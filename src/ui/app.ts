@@ -1,0 +1,1496 @@
+import type { HidCollectionSummary, HidPacketLogEntry } from '../core/driver';
+import {
+  bytesToHex,
+  formatHexDump,
+  summarizeHidDevice,
+  type HidManager,
+  type HidManagerState,
+} from '../core/hid-manager';
+import { formatHex, KNOWN_KEYBOARDS } from '../core/registry';
+import {
+  EVisionK530Protocol,
+  EVISION_MODES,
+  type EVisionBoardState,
+} from '../drivers/evision-k530/protocol';
+import {
+  K631Protocol,
+  K631_MODES,
+  K631_MULTICOLOUR_INDEX,
+  K631_PAGES,
+  K631_PALETTE,
+  type K631BoardState,
+} from '../drivers/sinowealth-k631/protocol';
+import { K530_VISUAL_LAYOUT } from '../layouts/k530-60';
+import { K631_VISUAL_LAYOUT } from '../layouts/k631-65';
+import type { KeyGroup, VisualKeyboardLayout } from '../layouts/types';
+import { PresetStore, type SavedPreset } from '../presets/preset-store';
+import { KeyboardView, type PaintTool } from './keyboard-view';
+import { ToastManager, type ToastKind } from './toast';
+
+type AppTab = 'effects' | 'perkey' | 'inspector';
+type KeyboardModelId = 'redragon-k631-pro' | 'redragon-k530w-rgb';
+
+const QUICK_SWATCHES = [
+  '#ef4444',
+  '#f97316',
+  '#f59e0b',
+  '#22c55e',
+  '#14b8a6',
+  '#38bdf8',
+  '#3b82f6',
+  '#8b5cf6',
+  '#ec4899',
+  '#ffffff',
+  '#94a3b8',
+  '#000000',
+];
+
+function escapeHtml(str: string): string {
+  return str
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function describeUsagePage(page: number): string {
+  if (page === 0x0001) return 'Generic Desktop';
+  if (page === 0x0007) return 'Keyboard/Keypad';
+  if (page === 0x000c) return 'Consumer';
+  if (page >= 0xff00 && page <= 0xffff) return 'Vendor-Defined';
+  return 'Other';
+}
+
+function describeCollectionType(type: number): string {
+  switch (type) {
+    case 0:
+      return 'Physical';
+    case 1:
+      return 'Application';
+    case 2:
+      return 'Logical';
+    case 3:
+      return 'Report';
+    default:
+      return `Type ${type}`;
+  }
+}
+
+export class RedragonStudioApp {
+  private root: HTMLElement;
+  private hid: HidManager;
+  private k631: K631Protocol;
+  private k530: EVisionK530Protocol;
+  private presets: PresetStore;
+
+  private activeTab: AppTab = 'effects';
+  private previewModel: KeyboardModelId = 'redragon-k631-pro';
+  private lastConnectedDevice: HIDDevice | null = null;
+  private k631State: K631BoardState | null = null;
+  private k530State: EVisionBoardState | null = null;
+
+  // Phase 1 — K631 Hardware Effects controls
+  private k631ModeId = 1;
+  private k631Brightness = 4;
+  private k631Speed = 2;
+  private k631ColorIndex = 0;
+
+  // Phase 3 — K530 Hardware Effects controls (full 24-bit RGB + direction + rainbow)
+  private k530ModeId = 0x06; // Static
+  private k530Brightness = 4;
+  private k530Speed = 2;
+  private k530Direction: 'left' | 'right' = 'left';
+  private k530Rainbow = false;
+  private k530ColorHex = '#ef4444';
+
+  // Per-Key Studio state (scoped per keyboard model)
+  private perKeyByModel: Record<KeyboardModelId, Record<string, string>> = {
+    'redragon-k631-pro': {},
+    'redragon-k530w-rgb': {},
+  };
+  private undoStack: Array<Record<string, string>> = [];
+  private redoStack: Array<Record<string, string>> = [];
+  private strokeStartSnapshot: Record<string, string> | null = null;
+  private brushColor = '#ef4444';
+  private activeTool: PaintTool = 'brush';
+  private perKeyBrightness = 100; // 0..100 in 10% increments (non-destructive RGB scaling)
+  private liveDirectPreview = true;
+  private directThrottleTimer: number | null = null;
+  private keyboardView: KeyboardView | null = null;
+
+  // UI feedback & Inspector state
+  private busy = false;
+  private toasts = new ToastManager();
+  private lastHexDump: { title: string; bytes: Uint8Array } | null = null;
+  private copyDiagLabel = 'Copy Diagnostic JSON';
+  private k530ProbeIndex = 21;
+
+  constructor(root: HTMLElement, hid: HidManager) {
+    this.root = root;
+    this.hid = hid;
+    this.k631 = new K631Protocol(hid);
+    this.k530 = new EVisionK530Protocol(hid);
+    this.presets = new PresetStore();
+
+    // Seed both models with starter presets so the visual studio looks great immediately
+    for (const modelId of ['redragon-k631-pro', 'redragon-k530w-rgb'] as const) {
+      const starters = this.presets.list(modelId);
+      if (starters[0]?.perKeyColors) {
+        this.perKeyByModel[modelId] = { ...starters[0].perKeyColors };
+      }
+    }
+
+    this.hid.subscribe((state) => {
+      if (state.activeDevice !== this.lastConnectedDevice) {
+        this.lastConnectedDevice = state.activeDevice;
+        this.k631State = null;
+        this.k530State = null;
+        this.k631.resetBackup();
+        this.undoStack = [];
+        this.redoStack = [];
+
+        if (state.activeDevice && state.activeMeta?.id === 'redragon-k631-pro') {
+          this.previewModel = 'redragon-k631-pro';
+          void this.syncFromKeyboard(true);
+        } else if (state.activeDevice && state.activeMeta?.id === 'redragon-k530w-rgb') {
+          this.previewModel = 'redragon-k530w-rgb';
+          void this.syncFromKeyboard(true);
+        }
+      }
+      this.render(state);
+    });
+  }
+
+  private getCurrentModel(state = this.hid.getState()): KeyboardModelId {
+    const id = state.activeMeta?.id;
+    if (id === 'redragon-k631-pro' || id === 'redragon-k530w-rgb') return id;
+    return this.previewModel;
+  }
+
+  private getCurrentLayout(model = this.getCurrentModel()): VisualKeyboardLayout {
+    return model === 'redragon-k530w-rgb' ? K530_VISUAL_LAYOUT : K631_VISUAL_LAYOUT;
+  }
+
+  private getPerKeyColors(model = this.getCurrentModel()): Record<string, string> {
+    return this.perKeyByModel[model];
+  }
+
+  private setPerKeyColors(colors: Record<string, string>, model = this.getCurrentModel()): void {
+    this.perKeyByModel[model] = colors;
+  }
+
+  private isSupportedConnected(state = this.hid.getState()): boolean {
+    const id = state.activeMeta?.id;
+    return Boolean(state.activeDevice?.opened && (id === 'redragon-k631-pro' || id === 'redragon-k530w-rgb'));
+  }
+
+  private showToast(text: string, kind: ToastKind = 'info'): void {
+    this.toasts.show(text, kind, kind === 'error' ? 5000 : 3200);
+  }
+
+  private async runBusy(action: () => Promise<void>): Promise<void> {
+    if (this.busy) return;
+    this.busy = true;
+    this.render(this.hid.getState());
+    try {
+      await action();
+    } catch (err) {
+      this.showToast(err instanceof Error ? err.message : String(err), 'error');
+    } finally {
+      this.busy = false;
+      this.render(this.hid.getState());
+    }
+  }
+
+  private async syncFromKeyboard(silent = false): Promise<void> {
+    const state = this.hid.getState();
+    if (!this.isSupportedConnected(state)) return;
+    const model = this.getCurrentModel(state);
+
+    await this.runBusy(async () => {
+      if (model === 'redragon-k631-pro') {
+        const st = await this.k631.readState();
+        this.k631State = st;
+        if (!st.isPerKey) {
+          this.k631ModeId = st.modeId;
+          this.k631Brightness = st.brightness;
+          this.k631Speed = st.speed;
+          this.k631ColorIndex = st.colorIndex;
+        } else {
+          const stored = await this.k631.readPerKeyColors(st.perKeyFrame);
+          if (Object.keys(stored).length > 0) {
+            this.setPerKeyColors(stored, model);
+          }
+        }
+        if (!silent) {
+          const label = st.isPerKey
+            ? 'Self-Define (Per-Key)'
+            : (K631_MODES.find((m) => m.id === st.modeId)?.label ?? `Mode #${st.modeId}`);
+          this.showToast(`Synced Castor Pro: ${label}`, 'ok');
+        }
+      } else if (model === 'redragon-k530w-rgb') {
+        const st = await this.k530.readState();
+        this.k530State = st;
+        this.k530Brightness = st.brightness;
+        this.k530Speed = st.speed;
+        this.k530Direction = st.direction;
+        this.k530Rainbow = st.rainbow;
+        this.k530ColorHex = st.colorHex;
+        if (!st.isPerKey) {
+          this.k530ModeId = st.modeId;
+        } else {
+          const stored = await this.k530.readPerKeyColors();
+          if (Object.keys(stored).length > 0) {
+            this.setPerKeyColors(stored, model);
+          }
+        }
+        if (!silent) {
+          const label = st.isPerKey
+            ? 'Custom (Per-Key)'
+            : (EVISION_MODES.find((m) => m.id === st.modeId)?.label ?? `Mode 0x${st.modeId.toString(16)}`);
+          this.showToast(`Synced Draconic: ${label}`, 'ok');
+        }
+      }
+    });
+  }
+
+  private pushUndo(snapshot: Record<string, string>): void {
+    this.undoStack.push({ ...snapshot });
+    if (this.undoStack.length > 40) this.undoStack.shift();
+    this.redoStack = [];
+  }
+
+  private scheduleDirectPreview(): void {
+    const state = this.hid.getState();
+    if (!this.liveDirectPreview || !this.isSupportedConnected(state)) return;
+    if (this.getCurrentModel(state) !== 'redragon-k631-pro') return;
+    if (this.directThrottleTimer !== null) return;
+
+    this.directThrottleTimer = window.setTimeout(() => {
+      this.directThrottleTimer = null;
+      if (this.liveDirectPreview && this.getCurrentModel() === 'redragon-k631-pro' && this.isSupportedConnected()) {
+        void this.k631.sendDirectFrame(this.getPerKeyColors('redragon-k631-pro'), this.perKeyBrightness).catch((err) => {
+          this.hid.log('error', `Direct preview failed: ${err instanceof Error ? err.message : String(err)}`);
+        });
+      }
+    }, 35);
+  }
+
+  private getOnboardSubtitle(model: KeyboardModelId): string | null {
+    if (model === 'redragon-k631-pro' && this.k631State) {
+      return this.k631State.isPerKey
+        ? 'Onboard: Self-Define (Per-Key)'
+        : `Onboard: ${K631_MODES.find((m) => m.id === this.k631State?.modeId)?.label ?? 'Unknown'}`;
+    }
+    if (model === 'redragon-k530w-rgb' && this.k530State) {
+      return this.k530State.isPerKey
+        ? 'Onboard: Custom (Per-Key)'
+        : `Onboard: ${EVISION_MODES.find((m) => m.id === this.k530State?.modeId)?.label ?? 'Unknown'}`;
+    }
+    return null;
+  }
+
+  private render(state: HidManagerState): void {
+    if (this.keyboardView) {
+      this.keyboardView.destroy();
+      this.keyboardView = null;
+    }
+
+    const active = state.activeDevice;
+    const connected = this.isSupportedConnected(state);
+    const model = this.getCurrentModel(state);
+    const onboardLabel = connected ? this.getOnboardSubtitle(model) : null;
+
+    this.root.innerHTML = `
+      <div class="layout">
+        <header class="topbar">
+          <div class="brand">
+            <div class="brand-dot" aria-hidden="true"></div>
+            <div>
+              <h1>Redragon Web Controller</h1>
+              <p class="subtitle">
+                ${
+                  active
+                    ? `${escapeHtml(state.activeMeta?.name ?? active.productName)} • <span class="mono">${formatHex(active.vendorId)}:${formatHex(active.productId)}</span>${onboardLabel ? ` • ${escapeHtml(onboardLabel)}` : ''}`
+                    : 'Client-side WebHID RGB studio — zero install, 100% static'
+                }
+              </p>
+            </div>
+          </div>
+          <div class="topbar-actions">
+            ${
+              state.supported
+                ? `
+                  <button class="btn btn-primary" data-action="connect-supported" ${this.busy ? 'disabled' : ''}>
+                    ${active ? 'Switch Keyboard' : 'Connect Redragon'}
+                  </button>
+                  <button class="btn btn-secondary" data-action="connect-any" ${this.busy ? 'disabled' : ''}>
+                    Inspect Any HID
+                  </button>
+                  ${
+                    connected
+                      ? `<button class="btn btn-secondary" data-action="sync-board" ${this.busy ? 'disabled' : ''}>Sync From Board</button>`
+                      : ''
+                  }
+                  ${
+                    active
+                      ? `<button class="btn btn-ghost" data-action="disconnect" ${this.busy ? 'disabled' : ''}>Disconnect</button>`
+                      : ''
+                  }
+                `
+                : ''
+            }
+          </div>
+        </header>
+
+        ${!state.supported ? this.renderUnsupportedBanner(state.secureContext) : ''}
+
+        <div class="tabs-bar">
+          <nav class="tabs" role="tablist">
+            <button class="tab ${this.activeTab === 'effects' ? 'is-active' : ''}" data-tab="effects" role="tab">
+              Hardware Effects
+            </button>
+            <button class="tab ${this.activeTab === 'perkey' ? 'is-active' : ''}" data-tab="perkey" role="tab">
+              Per-Key Studio &amp; Presets
+            </button>
+            <button class="tab ${this.activeTab === 'inspector' ? 'is-active' : ''}" data-tab="inspector" role="tab">
+              HID Inspector &amp; Log
+            </button>
+          </nav>
+
+          ${
+            !connected
+              ? `
+                <div class="model-switch">
+                  <span class="small muted">Preview:</span>
+                  <button class="btn btn-sm ${model === 'redragon-k631-pro' ? 'btn-primary' : 'btn-secondary'}" data-action="switch-preview" data-model="redragon-k631-pro">Castor Pro (65%)</button>
+                  <button class="btn btn-sm ${model === 'redragon-k530w-rgb' ? 'btn-primary' : 'btn-secondary'}" data-action="switch-preview" data-model="redragon-k530w-rgb">Draconic (60%)</button>
+                </div>
+              `
+              : ''
+          }
+        </div>
+
+        <main class="tab-panel">
+          ${this.activeTab === 'effects' ? this.renderEffectsTab(state, model, connected) : ''}
+          ${this.activeTab === 'perkey' ? this.renderPerKeyTab(model, connected) : ''}
+          ${this.activeTab === 'inspector' ? this.renderInspectorTab(state, model, connected) : ''}
+        </main>
+      </div>
+    `;
+
+    this.bindEvents(state, model);
+    if (this.activeTab === 'perkey') {
+      this.mountKeyboardCanvas(model);
+    }
+  }
+
+  private renderUnsupportedBanner(secureContext: boolean): string {
+    return `
+      <div class="alert alert-error">
+        <strong>WebHID is unavailable in this browser context.</strong>
+        <ul>
+          <li>Use a Chromium-based desktop browser (<strong>Chrome, Edge, Brave, or Opera</strong>).</li>
+          ${
+            !secureContext
+              ? `<li>Serve this page over <code>https://</code> or <code>http://localhost</code> (not <code>file://</code>).</li>`
+              : ''
+          }
+          <li>On managed work laptops, IT policy (<code>DefaultWebHidGuardSetting</code>) may restrict WebHID.</li>
+        </ul>
+      </div>
+    `;
+  }
+
+  private renderEffectsTab(state: HidManagerState, model: KeyboardModelId, connected: boolean): string {
+    const callout = !connected
+      ? `
+        <div class="connect-callout">
+          <div>
+            <strong>No supported keyboard connected yet.</strong>
+            <p class="muted small">Plug your <strong>Castor Pro (K631 Pro)</strong> or <strong>Draconic (K530W-RGB)</strong> in via USB-C and click <strong>Connect Redragon</strong>.</p>
+          </div>
+          ${
+            state.connectedDevices.length > 0
+              ? `<button class="btn btn-secondary btn-sm" data-action="quick-reconnect">Reconnect Granted Device</button>`
+              : ''
+          }
+        </div>
+      `
+      : '';
+
+    return callout + (model === 'redragon-k530w-rgb'
+      ? this.renderK530Effects(connected)
+      : this.renderK631Effects(connected));
+  }
+
+  private renderK631Effects(connected: boolean): string {
+    const modeSpec = K631_MODES.find((m) => m.id === this.k631ModeId) ?? K631_MODES[0];
+    const hasBackup = this.k631.getInitialSettingsBackup() !== null;
+
+    return `
+      <div class="effects-grid-layout">
+        <section class="card">
+          <div class="card-header">
+            <h2>Castor Pro — Built-In Firmware Effects (20)</h2>
+            <span class="badge ${connected ? 'badge-ok' : 'badge-muted'}">
+              ${connected ? 'Castor Pro Ready' : 'Preview Only'}
+            </span>
+          </div>
+          <div class="mode-grid">
+            ${K631_MODES.map(
+              (m) => `
+              <button
+                type="button"
+                class="mode-card ${m.id === this.k631ModeId ? 'is-selected' : ''}"
+                data-action="select-k631-mode"
+                data-mode-id="${m.id}"
+              >
+                <span class="mode-num mono">${String(m.id).padStart(2, '0')}</span>
+                <span class="mode-name">${escapeHtml(m.label)}</span>
+              </button>
+            `,
+            ).join('')}
+          </div>
+        </section>
+
+        <section class="card controls-card">
+          <div class="card-header">
+            <h2>Effect Settings</h2>
+            <span class="badge badge-accent">${escapeHtml(modeSpec.label)}</span>
+          </div>
+
+          <div class="control-block">
+            <div class="control-label">
+              <span>Brightness</span>
+              <span class="mono">${this.k631Brightness === 0 ? '0 (Off)' : `${this.k631Brightness} / 4`}</span>
+            </div>
+            <input type="range" min="0" max="4" step="1" value="${this.k631Brightness}" data-control="k631-brightness" />
+            <div class="range-ticks mono"><span>Off</span><span>25%</span><span>50%</span><span>75%</span><span>Max</span></div>
+          </div>
+
+          <div class="control-block ${!modeSpec.supportsSpeed ? 'is-disabled' : ''}">
+            <div class="control-label">
+              <span>Animation Speed</span>
+              <span class="mono">${modeSpec.supportsSpeed ? `${this.k631Speed + 1} / 5` : 'N/A for Static'}</span>
+            </div>
+            <input type="range" min="0" max="4" step="1" value="${this.k631Speed}" data-control="k631-speed" ${!modeSpec.supportsSpeed ? 'disabled' : ''} />
+            <div class="range-ticks mono"><span>Slow</span><span>2</span><span>3</span><span>4</span><span>Fast</span></div>
+          </div>
+
+          <div class="control-block ${!modeSpec.supportsColor ? 'is-disabled' : ''}">
+            <div class="control-label">
+              <span>Firmware Palette Color</span>
+              <span class="small muted">
+                ${
+                  !modeSpec.supportsColor
+                    ? 'Fixed rainbow effect'
+                    : this.k631ColorIndex === K631_MULTICOLOUR_INDEX
+                      ? 'Multicolour'
+                      : (K631_PALETTE[this.k631ColorIndex]?.name ?? 'Custom')
+                }
+              </span>
+            </div>
+            <div class="palette-row">
+              ${K631_PALETTE.map(
+                (p) => `
+                <button
+                  type="button"
+                  class="swatch-btn ${this.k631ColorIndex === p.index ? 'is-selected' : ''}"
+                  style="--swatch: ${p.hex}"
+                  title="${p.name}"
+                  data-action="select-k631-palette"
+                  data-color-index="${p.index}"
+                  ${!modeSpec.supportsColor ? 'disabled' : ''}
+                ></button>
+              `,
+              ).join('')}
+              <button
+                type="button"
+                class="swatch-btn swatch-multi ${this.k631ColorIndex === K631_MULTICOLOUR_INDEX ? 'is-selected' : ''}"
+                title="Multicolour"
+                data-action="select-k631-palette"
+                data-color-index="${K631_MULTICOLOUR_INDEX}"
+                ${!modeSpec.supportsColor ? 'disabled' : ''}
+              >RGB</button>
+            </div>
+            <p class="small muted">Built-in modes use the 7-color firmware palette + Multicolour. For full 24-bit per-key colors, use <strong>Per-Key Studio</strong>.</p>
+          </div>
+
+          <div class="action-stack">
+            <button type="button" class="btn btn-primary btn-lg" data-action="apply-k631-mode" ${!connected || this.busy ? 'disabled' : ''}>
+              ${this.busy ? 'Saving & Verifying...' : 'Apply & Save to Keyboard Memory'}
+            </button>
+            <div class="btn-row">
+              <button type="button" class="btn btn-secondary btn-sm" data-action="save-hardware-preset">Save as Preset</button>
+              ${hasBackup ? `<button type="button" class="btn btn-ghost btn-sm" data-action="download-backup">Download 0xC600 Backup (.bin)</button>` : ''}
+            </div>
+            <p class="small muted">Persists to flash page <code>0xC600</code> (verifies <code>5A A5</code> marker &amp; read-back).</p>
+          </div>
+        </section>
+      </div>
+    `;
+  }
+
+  private renderK530Effects(connected: boolean): string {
+    const modeSpec = EVISION_MODES.find((m) => m.id === this.k530ModeId) ?? EVISION_MODES[5];
+
+    return `
+      <div class="effects-grid-layout">
+        <section class="card">
+          <div class="card-header">
+            <h2>Draconic K530W — Built-In EVision Effects (${EVISION_MODES.length})</h2>
+            <span class="badge ${connected ? 'badge-ok' : 'badge-muted'}">
+              ${connected ? 'Draconic Ready' : 'Preview Only'}
+            </span>
+          </div>
+          <div class="mode-grid">
+            ${EVISION_MODES.map(
+              (m) => `
+              <button
+                type="button"
+                class="mode-card ${m.id === this.k530ModeId ? 'is-selected' : ''}"
+                data-action="select-k530-mode"
+                data-mode-id="${m.id}"
+              >
+                <span class="mode-num mono">${m.id.toString(16).toUpperCase().padStart(2, '0')}</span>
+                <span class="mode-name">${escapeHtml(m.label)}</span>
+              </button>
+            `,
+            ).join('')}
+          </div>
+        </section>
+
+        <section class="card controls-card">
+          <div class="card-header">
+            <h2>Effect Settings</h2>
+            <span class="badge badge-accent">${escapeHtml(modeSpec.label)}</span>
+          </div>
+
+          <div class="control-block ${!modeSpec.supportsBrightness ? 'is-disabled' : ''}">
+            <div class="control-label">
+              <span>Brightness</span>
+              <span class="mono">${this.k530Brightness === 0 ? '0 (Off)' : `${this.k530Brightness} / 4`}</span>
+            </div>
+            <input type="range" min="0" max="4" step="1" value="${this.k530Brightness}" data-control="k530-brightness" ${!modeSpec.supportsBrightness ? 'disabled' : ''} />
+            <div class="range-ticks mono"><span>Off</span><span>25%</span><span>50%</span><span>75%</span><span>Max</span></div>
+          </div>
+
+          <div class="control-block ${!modeSpec.supportsSpeed ? 'is-disabled' : ''}">
+            <div class="control-label">
+              <span>Animation Speed</span>
+              <span class="mono">${modeSpec.supportsSpeed ? `${this.k530Speed + 1} / 5` : 'N/A'}</span>
+            </div>
+            <input type="range" min="0" max="4" step="1" value="${this.k530Speed}" data-control="k530-speed" ${!modeSpec.supportsSpeed ? 'disabled' : ''} />
+            <div class="range-ticks mono"><span>Slow</span><span>2</span><span>3</span><span>4</span><span>Fast</span></div>
+          </div>
+
+          <div class="control-block ${!modeSpec.supportsDirection ? 'is-disabled' : ''}">
+            <div class="control-label">
+              <span>Direction</span>
+              <span class="small muted">${this.k530Direction === 'left' ? 'Left ←' : 'Right →'}</span>
+            </div>
+            <div class="btn-row">
+              <button type="button" class="btn btn-sm ${this.k530Direction === 'left' ? 'btn-primary' : 'btn-secondary'}" data-action="k530-dir" data-dir="left" ${!modeSpec.supportsDirection ? 'disabled' : ''}>← Left</button>
+              <button type="button" class="btn btn-sm ${this.k530Direction === 'right' ? 'btn-primary' : 'btn-secondary'}" data-action="k530-dir" data-dir="right" ${!modeSpec.supportsDirection ? 'disabled' : ''}>Right →</button>
+            </div>
+          </div>
+
+          <div class="control-block ${!modeSpec.supportsColor ? 'is-disabled' : ''}">
+            <div class="control-label">
+              <span>24-Bit Mode Color</span>
+              <label class="toggle-inline small">
+                <input type="checkbox" data-control="k530-rainbow" ${this.k530Rainbow ? 'checked' : ''} ${!modeSpec.supportsColor ? 'disabled' : ''} />
+                <span>Rainbow / Random</span>
+              </label>
+            </div>
+            <div class="tool-group">
+              <label class="color-picker-pill">
+                <input type="color" value="${escapeHtml(this.k530ColorHex)}" data-control="k530-color" ${!modeSpec.supportsColor || this.k530Rainbow ? 'disabled' : ''} />
+                <span class="mono">${escapeHtml(this.k530ColorHex.toUpperCase())}</span>
+              </label>
+              <div class="mini-swatches">
+                ${QUICK_SWATCHES.slice(0, 10)
+                  .map(
+                    (hex) => `
+                  <button
+                    type="button"
+                    class="mini-swatch ${!this.k530Rainbow && this.k530ColorHex.toLowerCase() === hex ? 'is-selected' : ''}"
+                    style="--swatch: ${hex}"
+                    data-action="pick-k530-swatch"
+                    data-hex="${hex}"
+                    ${!modeSpec.supportsColor ? 'disabled' : ''}
+                  ></button>
+                `,
+                  )
+                  .join('')}
+              </div>
+            </div>
+          </div>
+
+          <div class="action-stack">
+            <button type="button" class="btn btn-primary btn-lg" data-action="apply-k530-mode" ${!connected || this.busy ? 'disabled' : ''}>
+              ${this.busy ? 'Saving to Draconic...' : 'Apply & Save to Keyboard Memory'}
+            </button>
+            <div class="btn-row">
+              <button type="button" class="btn btn-secondary btn-sm" data-action="save-hardware-preset">Save as Preset</button>
+            </div>
+            <p class="small muted">Sends EVision Command <code>0x06</code> over Report <code>0x04</code> (auto-saved onboard; keeps Bluetooth untouched).</p>
+          </div>
+        </section>
+      </div>
+    `;
+  }
+
+  private renderPerKeyTab(model: KeyboardModelId, connected: boolean): string {
+    const layout = this.getCurrentLayout(model);
+    const presets = this.presets.list(model);
+    const isK631 = model === 'redragon-k631-pro';
+
+    return `
+      <section class="card perkey-stage">
+        <div class="card-header">
+          <h2>${escapeHtml(layout.name)} — Per-Key Painter (${layout.keys.length} Keys)</h2>
+          <span class="badge ${connected ? 'badge-ok' : 'badge-muted'}">
+            ${connected ? 'Connected' : 'Preview Only'}
+          </span>
+        </div>
+
+        <div class="perkey-toolbar">
+          <div class="tool-group">
+            <label class="color-picker-pill" title="Brush color">
+              <input type="color" value="${escapeHtml(this.brushColor)}" data-control="brush-color" />
+              <span class="mono">${escapeHtml(this.brushColor.toUpperCase())}</span>
+            </label>
+            <div class="mini-swatches">
+              ${QUICK_SWATCHES.map(
+                (hex) => `
+                <button
+                  type="button"
+                  class="mini-swatch ${this.brushColor.toLowerCase() === hex ? 'is-selected' : ''}"
+                  style="--swatch: ${hex}"
+                  data-action="pick-swatch"
+                  data-hex="${hex}"
+                  title="${hex === '#000000' ? 'Off (#000000)' : hex.toUpperCase()}"
+                ></button>
+              `,
+              ).join('')}
+            </div>
+          </div>
+
+          <div class="tool-group">
+            <button class="btn btn-sm ${this.activeTool === 'brush' ? 'btn-primary' : 'btn-secondary'}" data-action="set-tool" data-tool="brush">Brush</button>
+            <button class="btn btn-sm ${this.activeTool === 'eraser' ? 'btn-primary' : 'btn-secondary'}" data-action="set-tool" data-tool="eraser">Eraser</button>
+            <button class="btn btn-sm ${this.activeTool === 'eyedropper' ? 'btn-primary' : 'btn-secondary'}" data-action="set-tool" data-tool="eyedropper">Eyedropper</button>
+            <button class="btn btn-sm btn-ghost" data-action="undo" ${this.undoStack.length === 0 ? 'disabled' : ''}>Undo</button>
+            <button class="btn btn-sm btn-ghost" data-action="redo" ${this.redoStack.length === 0 ? 'disabled' : ''}>Redo</button>
+          </div>
+        </div>
+
+        <div class="zone-bar">
+          <span class="small muted">Quick Paint:</span>
+          <button class="btn btn-sm btn-secondary" data-action="paint-zone" data-zone="all">All Keys</button>
+          <button class="btn btn-sm btn-secondary" data-action="paint-zone" data-zone="wasd">WASD</button>
+          <button class="btn btn-sm btn-secondary" data-action="paint-zone" data-zone="arrows">Arrows</button>
+          <button class="btn btn-sm btn-secondary" data-action="paint-zone" data-zone="numbers">Numbers</button>
+          <button class="btn btn-sm btn-secondary" data-action="paint-zone" data-zone="modifiers">Modifiers</button>
+          <button class="btn btn-sm btn-ghost" data-action="clear-all-keys">Clear All (Off)</button>
+        </div>
+
+        <div class="perkey-brightness-bar">
+          <span class="perkey-brightness-label">Brightness</span>
+          <input
+            type="range"
+            min="0"
+            max="100"
+            step="10"
+            value="${this.perKeyBrightness}"
+            data-control="perkey-brightness"
+            aria-label="Per-Key Brightness"
+          />
+          <span class="mono perkey-brightness-val">${this.perKeyBrightness === 0 ? '0% (Off)' : `${this.perKeyBrightness}%`}</span>
+        </div>
+
+        <div class="kbd-frame">
+          <div id="keyboard-canvas-mount" data-tool="${this.activeTool}"></div>
+        </div>
+
+        <div class="perkey-footer">
+          ${
+            isK631
+              ? `
+                <label class="toggle-inline">
+                  <input type="checkbox" data-control="live-direct" ${this.liveDirectPreview ? 'checked' : ''} />
+                  <span><strong>Live Preview</strong> via Direct Mode (<code>0x08</code> volatile RAM — zero flash wear)</span>
+                </label>
+              `
+              : `<span class="small muted">EVision Custom Mode (<code>0x14</code>) saves your 24-bit per-key layout directly to onboard memory.</span>`
+          }
+
+          <div class="btn-row">
+            ${
+              isK631
+                ? `
+                  <button type="button" class="btn btn-secondary btn-sm" data-action="send-direct-now" ${!connected || this.busy ? 'disabled' : ''}>
+                    Preview Live Now
+                  </button>
+                `
+                : ''
+            }
+            <button type="button" class="btn btn-secondary btn-sm" data-action="load-perkey-from-board" ${!connected || this.busy ? 'disabled' : ''}>
+              Read Stored Per-Key
+            </button>
+            <button type="button" class="btn btn-primary" data-action="save-perkey-to-board" ${!connected || this.busy ? 'disabled' : ''}>
+              ${this.busy ? 'Saving...' : 'Save Per-Key to Keyboard Memory'}
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <section class="card presets-card">
+        <div class="card-header">
+          <h2>Presets — ${escapeHtml(layout.name)}</h2>
+          <div class="btn-row">
+            <button type="button" class="btn btn-sm btn-secondary" data-action="save-perkey-preset">Save Current Layout</button>
+            <label class="btn btn-sm btn-ghost file-btn">
+              Import JSON
+              <input type="file" accept="application/json,.json" data-control="import-preset" hidden />
+            </label>
+          </div>
+        </div>
+
+        <div class="preset-grid">
+          ${presets.map((p) => this.renderPresetCard(p)).join('')}
+        </div>
+      </section>
+    `;
+  }
+
+  private renderPresetCard(preset: SavedPreset): string {
+    const kindBadge = preset.kind === 'perkey' ? 'Per-Key' : 'Hardware';
+    return `
+      <div class="preset-item">
+        <div class="preset-head">
+          <strong>${escapeHtml(preset.name)}</strong>
+          <span class="badge ${preset.builtIn ? 'badge-muted' : 'badge-accent'}">
+            ${preset.builtIn ? `Starter • ${kindBadge}` : kindBadge}
+          </span>
+        </div>
+        <div class="btn-row">
+          <button type="button" class="btn btn-sm btn-secondary" data-action="load-preset" data-preset-id="${escapeHtml(preset.id)}">Load</button>
+          <button type="button" class="btn btn-sm btn-ghost" data-action="export-preset" data-preset-id="${escapeHtml(preset.id)}">Export JSON</button>
+          ${!preset.builtIn ? `<button type="button" class="btn btn-sm btn-ghost" data-action="delete-preset" data-preset-id="${escapeHtml(preset.id)}">Delete</button>` : ''}
+        </div>
+      </div>
+    `;
+  }
+
+  private renderInspectorTab(state: HidManagerState, model: KeyboardModelId, connected: boolean): string {
+    const active = state.activeDevice;
+    const summary = active ? summarizeHidDevice(active) : null;
+
+    return `
+      <div class="main-grid">
+        <section class="card">
+          <div class="card-header">
+            <h2>Device &amp; Protocol Diagnostics</h2>
+            <span class="badge ${active ? 'badge-ok' : 'badge-muted'}">
+              ${active ? 'Open' : 'Disconnected'}
+            </span>
+          </div>
+
+          ${
+            active && summary
+              ? `
+                <dl class="kv-grid">
+                  <dt>Product</dt>
+                  <dd>${escapeHtml(summary.productName)}</dd>
+                  <dt>VID : PID</dt>
+                  <dd class="mono">${formatHex(summary.vendorId)} : ${formatHex(summary.productId)}</dd>
+                  <dt>Matched Profile</dt>
+                  <dd>${state.activeMeta ? `${escapeHtml(state.activeMeta.name)} (${escapeHtml(state.activeMeta.modelCode)})` : '<span class="muted">Unrecognized (Inspect Mode)</span>'}</dd>
+                  <dt>Protocol Family</dt>
+                  <dd>${state.activeMeta ? escapeHtml(state.activeMeta.protocolFamily) : '<span class="muted">Unknown</span>'}</dd>
+                </dl>
+
+                ${
+                  connected && model === 'redragon-k631-pro'
+                    ? `
+                      <div class="subsection">
+                        <h3>Castor Pro Mailbox Reads (Read-Only)</h3>
+                        <div class="btn-row">
+                          <button class="btn btn-sm btn-secondary mono" data-action="inspect-page" data-op="131" data-page="${K631_PAGES.settings}" ${this.busy ? 'disabled' : ''}>Read 0xC600 (Settings)</button>
+                          <button class="btn btn-sm btn-secondary mono" data-action="inspect-page" data-op="132" data-page="${K631_PAGES.frame1}" ${this.busy ? 'disabled' : ''}>Read 0xCC00 (Per-Key 1)</button>
+                          <button class="btn btn-sm btn-secondary mono" data-action="inspect-page" data-op="132" data-page="${K631_PAGES.frame2}" ${this.busy ? 'disabled' : ''}>Read 0xD000 (Per-Key 2)</button>
+                        </div>
+                      </div>
+                    `
+                    : ''
+                }
+
+                ${
+                  connected && model === 'redragon-k530w-rgb'
+                    ? `
+                      <div class="subsection">
+                        <h3>Draconic EVision LED Matrix Probe</h3>
+                        <p class="small muted">Lights a single raw LED index (0–125) bright white to verify or fine-tune any key's matrix index.</p>
+                        <div class="btn-row">
+                          <button class="btn btn-sm btn-secondary" data-action="probe-step" data-delta="-1" ${this.busy ? 'disabled' : ''}>-1</button>
+                          <input type="number" class="num-input mono" min="0" max="125" value="${this.k530ProbeIndex}" data-control="probe-index" />
+                          <button class="btn btn-sm btn-secondary" data-action="probe-step" data-delta="1" ${this.busy ? 'disabled' : ''}>+1</button>
+                          <button class="btn btn-sm btn-primary" data-action="probe-led" ${this.busy ? 'disabled' : ''}>Light LED #${this.k530ProbeIndex}</button>
+                        </div>
+                      </div>
+                    `
+                    : ''
+                }
+              `
+              : `
+                <p class="muted small">Connect either supported keyboard with <strong>Connect Redragon</strong>, or use <strong>Inspect Any HID</strong> to explore another board.</p>
+                <div class="subsection">
+                  <h3>Supported Keyboards</h3>
+                  <div class="kb-list">
+                    ${KNOWN_KEYBOARDS.map(
+                      (kb) => `
+                      <div class="kb-item">
+                        <div class="kb-item-top">
+                          <strong>${escapeHtml(kb.name)}</strong>
+                          <span class="badge badge-ok">Supported</span>
+                        </div>
+                        <div class="mono small muted">${escapeHtml(kb.modelCode)} • ${formatHex(kb.vendorId)}:${kb.productIds.map((p) => formatHex(p)).join(',')}</div>
+                      </div>
+                    `,
+                    ).join('')}
+                  </div>
+                </div>
+              `
+          }
+        </section>
+
+        <section class="card">
+          <div class="card-header">
+            <h2>HID Collections &amp; Reports</h2>
+            ${active ? `<button class="btn btn-sm btn-secondary" data-action="copy-diagnostic">${escapeHtml(this.copyDiagLabel)}</button>` : ''}
+          </div>
+          ${summary ? this.renderCollections(summary.collections) : `<p class="muted small">No device open.</p>`}
+        </section>
+
+        ${
+          this.lastHexDump
+            ? `
+              <section class="card card-wide">
+                <div class="card-header">
+                  <h2>${escapeHtml(this.lastHexDump.title)} (${this.lastHexDump.bytes.length} bytes)</h2>
+                  <div class="btn-row">
+                    <button class="btn btn-sm btn-secondary" data-action="copy-dump">Copy Hex</button>
+                    <button class="btn btn-sm btn-ghost" data-action="clear-dump">Dismiss</button>
+                  </div>
+                </div>
+                <pre class="hexdump">${escapeHtml(formatHexDump(this.lastHexDump.bytes))}</pre>
+              </section>
+            `
+            : ''
+        }
+
+        <section class="card card-wide">
+          <div class="card-header">
+            <h2>Packet &amp; Event Log</h2>
+            <button class="btn btn-sm btn-ghost" data-action="clear-logs">Clear</button>
+          </div>
+          ${this.renderLogs(state.logs)}
+        </section>
+      </div>
+    `;
+  }
+
+  private renderCollections(collections: HidCollectionSummary[]): string {
+    return `
+      <div class="collections-list">
+        ${collections
+          .map((c) => {
+            const isVendor = c.usagePage >= 0xff00;
+            const chips = (label: string, list: typeof c.featureReports) =>
+              list.length === 0
+                ? ''
+                : `
+                  <div class="report-group">
+                    <span class="report-label">${label}:</span>
+                    ${list.map((r) => `<span class="chip mono">ID ${formatHex(r.reportId, 2)} • ${r.byteLength}B</span>`).join('')}
+                  </div>
+                `;
+            return `
+              <div class="collection-card ${isVendor ? 'is-vendor' : ''}">
+                <div class="collection-head">
+                  <span class="mono">Col #${c.index} • UP ${formatHex(c.usagePage)} / U ${formatHex(c.usage)}</span>
+                  <span class="badge ${isVendor ? 'badge-accent' : 'badge-muted'}">
+                    ${describeUsagePage(c.usagePage)} (${describeCollectionType(c.type)})
+                  </span>
+                </div>
+                <div class="collection-reports">
+                  ${chips('Feature', c.featureReports)}
+                  ${chips('Output', c.outputReports)}
+                  ${chips('Input', c.inputReports)}
+                </div>
+              </div>
+            `;
+          })
+          .join('')}
+      </div>
+    `;
+  }
+
+  private renderLogs(logs: HidPacketLogEntry[]): string {
+    if (logs.length === 0) return `<p class="muted small">No events logged yet.</p>`;
+    return `
+      <div class="log-list">
+        ${logs
+          .map(
+            (entry) => `
+            <div class="log-row log-${entry.direction}">
+              <span class="log-time mono">${entry.timestamp}</span>
+              <span class="log-dir mono">${entry.direction.toUpperCase()}</span>
+              <div class="log-body">
+                <div>${escapeHtml(entry.note)}</div>
+                ${entry.bytes ? `<div class="log-hex mono">${escapeHtml(bytesToHex(entry.bytes, 40))}</div>` : ''}
+              </div>
+            </div>
+          `,
+          )
+          .join('')}
+      </div>
+    `;
+  }
+
+  private mountKeyboardCanvas(model: KeyboardModelId): void {
+    const mount = this.root.querySelector<HTMLElement>('#keyboard-canvas-mount');
+    if (!mount) return;
+    const layout = this.getCurrentLayout(model);
+    const colors = this.getPerKeyColors(model);
+
+    this.keyboardView = new KeyboardView(mount, layout, {
+      onPaintStrokeStart: () => {
+        this.strokeStartSnapshot = { ...this.getPerKeyColors(model) };
+      },
+      onPaintKey: (keyId, tool) => {
+        const map = this.getPerKeyColors(model);
+        if (tool === 'eyedropper') {
+          this.brushColor = map[keyId] || '#000000';
+          this.activeTool = 'brush';
+          this.render(this.hid.getState());
+          return;
+        }
+        if (tool === 'eraser' || this.brushColor.toLowerCase() === '#000000') {
+          delete map[keyId];
+          this.keyboardView?.updateKey(keyId, '');
+        } else {
+          map[keyId] = this.brushColor;
+          this.keyboardView?.updateKey(keyId, this.brushColor);
+        }
+        this.scheduleDirectPreview();
+      },
+      onPaintStrokeEnd: () => {
+        if (this.strokeStartSnapshot) {
+          const before = JSON.stringify(this.strokeStartSnapshot);
+          const after = JSON.stringify(this.getPerKeyColors(model));
+          if (before !== after) {
+            this.pushUndo(this.strokeStartSnapshot);
+            const undoBtn = this.root.querySelector<HTMLButtonElement>('[data-action="undo"]');
+            const redoBtn = this.root.querySelector<HTMLButtonElement>('[data-action="redo"]');
+            if (undoBtn) undoBtn.disabled = this.undoStack.length === 0;
+            if (redoBtn) redoBtn.disabled = this.redoStack.length === 0;
+          }
+          this.strokeStartSnapshot = null;
+        }
+      },
+    });
+    this.keyboardView.setTool(this.activeTool);
+    this.keyboardView.setBrightness(this.perKeyBrightness);
+    this.keyboardView.syncColors(colors);
+  }
+
+  private bindEvents(state: HidManagerState, model: KeyboardModelId): void {
+    // Top bar & Tabs
+    this.root.querySelector('[data-action="connect-supported"]')?.addEventListener('click', () => {
+      void this.hid.requestDevice('supported');
+    });
+    this.root.querySelector('[data-action="connect-any"]')?.addEventListener('click', () => {
+      void this.hid.requestDevice('any');
+    });
+    this.root.querySelector('[data-action="disconnect"]')?.addEventListener('click', () => {
+      this.k631State = null;
+      this.k530State = null;
+      this.lastHexDump = null;
+      void this.hid.closeActiveDevice();
+    });
+    this.root.querySelector('[data-action="sync-board"]')?.addEventListener('click', () => {
+      void this.syncFromKeyboard(false);
+    });
+    this.root.querySelector('[data-action="quick-reconnect"]')?.addEventListener('click', () => {
+      const preferred =
+        state.connectedDevices.find((d) => d.collections.some((c) => (c.usagePage ?? 0) >= 0xff00)) ??
+        state.connectedDevices[0];
+      if (preferred) void this.hid.selectDevice(preferred);
+    });
+
+    this.root.querySelectorAll<HTMLButtonElement>('[data-action="switch-preview"]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const next = btn.dataset.model as KeyboardModelId;
+        if (next && next !== this.previewModel) {
+          this.previewModel = next;
+          this.undoStack = [];
+          this.redoStack = [];
+          this.render(this.hid.getState());
+        }
+      });
+    });
+
+    this.root.querySelectorAll<HTMLButtonElement>('[data-tab]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const nextTab = btn.dataset.tab as AppTab;
+        if (nextTab && nextTab !== this.activeTab) {
+          this.activeTab = nextTab;
+          this.render(this.hid.getState());
+        }
+      });
+    });
+
+    // K631 Hardware Effects
+    this.root.querySelectorAll<HTMLButtonElement>('[data-action="select-k631-mode"]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = Number(btn.dataset.modeId);
+        this.k631ModeId = id;
+        const saved = this.k631State?.modes.find((m) => m.modeId === id);
+        if (saved) {
+          this.k631Brightness = saved.brightness;
+          this.k631Speed = saved.speed;
+          this.k631ColorIndex = saved.colorIndex;
+        }
+        this.render(this.hid.getState());
+      });
+    });
+    this.root.querySelector<HTMLInputElement>('[data-control="k631-brightness"]')?.addEventListener('input', (e) => {
+      this.k631Brightness = Number((e.target as HTMLInputElement).value);
+      this.render(this.hid.getState());
+    });
+    this.root.querySelector<HTMLInputElement>('[data-control="k631-speed"]')?.addEventListener('input', (e) => {
+      this.k631Speed = Number((e.target as HTMLInputElement).value);
+      this.render(this.hid.getState());
+    });
+    this.root.querySelectorAll<HTMLButtonElement>('[data-action="select-k631-palette"]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.k631ColorIndex = Number(btn.dataset.colorIndex);
+        this.render(this.hid.getState());
+      });
+    });
+    this.root.querySelector('[data-action="apply-k631-mode"]')?.addEventListener('click', () => {
+      void this.runBusy(async () => {
+        const updated = await this.k631.setHardwareMode({
+          modeId: this.k631ModeId,
+          brightness: this.k631Brightness,
+          speed: this.k631Speed,
+          colorIndex: this.k631ColorIndex,
+        });
+        this.k631State = updated;
+        const label = K631_MODES.find((m) => m.id === this.k631ModeId)?.label ?? 'Mode';
+        this.showToast(`Saved "${label}" to Castor Pro flash & verified!`, 'ok');
+      });
+    });
+
+    // K530 Hardware Effects
+    this.root.querySelectorAll<HTMLButtonElement>('[data-action="select-k530-mode"]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.k530ModeId = Number(btn.dataset.modeId);
+        this.render(this.hid.getState());
+      });
+    });
+    this.root.querySelector<HTMLInputElement>('[data-control="k530-brightness"]')?.addEventListener('input', (e) => {
+      this.k530Brightness = Number((e.target as HTMLInputElement).value);
+      this.render(this.hid.getState());
+    });
+    this.root.querySelector<HTMLInputElement>('[data-control="k530-speed"]')?.addEventListener('input', (e) => {
+      this.k530Speed = Number((e.target as HTMLInputElement).value);
+      this.render(this.hid.getState());
+    });
+    this.root.querySelectorAll<HTMLButtonElement>('[data-action="k530-dir"]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.k530Direction = btn.dataset.dir === 'right' ? 'right' : 'left';
+        this.render(this.hid.getState());
+      });
+    });
+    this.root.querySelector<HTMLInputElement>('[data-control="k530-rainbow"]')?.addEventListener('change', (e) => {
+      this.k530Rainbow = (e.target as HTMLInputElement).checked;
+      this.render(this.hid.getState());
+    });
+    this.root.querySelector<HTMLInputElement>('[data-control="k530-color"]')?.addEventListener('input', (e) => {
+      this.k530ColorHex = (e.target as HTMLInputElement).value;
+      const hexSpan = this.root.querySelector('.controls-card .color-picker-pill .mono');
+      if (hexSpan) hexSpan.textContent = this.k530ColorHex.toUpperCase();
+    });
+    this.root.querySelectorAll<HTMLButtonElement>('[data-action="pick-k530-swatch"]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const hex = btn.dataset.hex;
+        if (!hex) return;
+        this.k530ColorHex = hex;
+        this.k530Rainbow = false;
+        this.render(this.hid.getState());
+      });
+    });
+    this.root.querySelector('[data-action="apply-k530-mode"]')?.addEventListener('click', () => {
+      void this.runBusy(async () => {
+        const updated = await this.k530.setHardwareMode({
+          modeId: this.k530ModeId,
+          brightness: this.k530Brightness,
+          speed: this.k530Speed,
+          direction: this.k530Direction,
+          rainbow: this.k530Rainbow,
+          colorHex: this.k530ColorHex,
+        });
+        this.k530State = updated;
+        const label = EVISION_MODES.find((m) => m.id === this.k530ModeId)?.label ?? 'Mode';
+        this.showToast(`Applied & saved "${label}" to Draconic onboard memory!`, 'ok');
+      });
+    });
+
+    // Backup & Hardware Preset
+    this.root.querySelector('[data-action="download-backup"]')?.addEventListener('click', () => {
+      const backup = this.k631.getInitialSettingsBackup();
+      if (!backup) return;
+      const copy = new Uint8Array(backup.byteLength);
+      copy.set(backup);
+      const blob = new Blob([copy], { type: 'application/octet-stream' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `k631-c600-backup-${new Date().toISOString().slice(0, 10)}.bin`;
+      a.click();
+      URL.revokeObjectURL(url);
+      this.showToast('Downloaded raw 0xC600 flash backup.', 'info');
+    });
+
+    this.root.querySelector('[data-action="save-hardware-preset"]')?.addEventListener('click', () => {
+      if (model === 'redragon-k631-pro') {
+        const modeName = K631_MODES.find((m) => m.id === this.k631ModeId)?.label ?? 'Effect';
+        const name = window.prompt('Preset name:', `${modeName} (B${this.k631Brightness}/S${this.k631Speed + 1})`);
+        if (!name?.trim()) return;
+        this.presets.save({
+          name: name.trim(),
+          keyboardId: model,
+          kind: 'hardware',
+          hardware: {
+            modeId: this.k631ModeId,
+            brightness: this.k631Brightness,
+            speed: this.k631Speed,
+            colorIndex: this.k631ColorIndex,
+          },
+        });
+        this.showToast(`Saved preset "${name.trim()}".`, 'ok');
+      } else {
+        const modeName = EVISION_MODES.find((m) => m.id === this.k530ModeId)?.label ?? 'Effect';
+        const name = window.prompt('Preset name:', `${modeName} (${this.k530Rainbow ? 'Rainbow' : this.k530ColorHex})`);
+        if (!name?.trim()) return;
+        this.presets.save({
+          name: name.trim(),
+          keyboardId: model,
+          kind: 'hardware',
+          hardware: {
+            modeId: this.k530ModeId,
+            brightness: this.k530Brightness,
+            speed: this.k530Speed,
+            colorHex: this.k530ColorHex,
+            rainbow: this.k530Rainbow,
+            direction: this.k530Direction,
+          },
+        });
+        this.showToast(`Saved preset "${name.trim()}".`, 'ok');
+      }
+    });
+
+    // Per-Key Studio
+    this.root.querySelector<HTMLInputElement>('[data-control="brush-color"]')?.addEventListener('input', (e) => {
+      this.brushColor = (e.target as HTMLInputElement).value;
+      const hexSpan = this.root.querySelector('.perkey-toolbar .color-picker-pill .mono');
+      if (hexSpan) hexSpan.textContent = this.brushColor.toUpperCase();
+      if (this.activeTool === 'eraser') {
+        this.activeTool = 'brush';
+        this.keyboardView?.setTool('brush');
+      }
+    });
+
+    this.root.querySelectorAll<HTMLButtonElement>('[data-action="pick-swatch"]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const hex = btn.dataset.hex;
+        if (!hex) return;
+        this.brushColor = hex;
+        this.activeTool = hex === '#000000' ? 'eraser' : 'brush';
+        this.render(this.hid.getState());
+      });
+    });
+
+    this.root.querySelectorAll<HTMLButtonElement>('[data-action="set-tool"]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.activeTool = (btn.dataset.tool as PaintTool) || 'brush';
+        this.render(this.hid.getState());
+      });
+    });
+
+    this.root.querySelector('[data-action="undo"]')?.addEventListener('click', () => {
+      const prev = this.undoStack.pop();
+      if (!prev) return;
+      this.redoStack.push({ ...this.getPerKeyColors(model) });
+      this.setPerKeyColors(prev, model);
+      this.render(this.hid.getState());
+      this.scheduleDirectPreview();
+    });
+
+    this.root.querySelector('[data-action="redo"]')?.addEventListener('click', () => {
+      const next = this.redoStack.pop();
+      if (!next) return;
+      this.undoStack.push({ ...this.getPerKeyColors(model) });
+      this.setPerKeyColors(next, model);
+      this.render(this.hid.getState());
+      this.scheduleDirectPreview();
+    });
+
+    this.root.querySelectorAll<HTMLButtonElement>('[data-action="paint-zone"]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const zone = btn.dataset.zone;
+        const layout = this.getCurrentLayout(model);
+        const map = this.getPerKeyColors(model);
+        this.pushUndo(map);
+        for (const key of layout.keys) {
+          if (zone === 'all' || (zone && key.groups.includes(zone as KeyGroup))) {
+            if (this.brushColor.toLowerCase() === '#000000') {
+              delete map[key.id];
+            } else {
+              map[key.id] = this.brushColor;
+            }
+          }
+        }
+        this.render(this.hid.getState());
+        this.scheduleDirectPreview();
+      });
+    });
+
+    this.root.querySelector('[data-action="clear-all-keys"]')?.addEventListener('click', () => {
+      this.pushUndo(this.getPerKeyColors(model));
+      this.setPerKeyColors({}, model);
+      this.render(this.hid.getState());
+      this.scheduleDirectPreview();
+    });
+
+    this.root.querySelector<HTMLInputElement>('[data-control="perkey-brightness"]')?.addEventListener('input', (e) => {
+      this.perKeyBrightness = Number((e.target as HTMLInputElement).value);
+      const valEl = this.root.querySelector('.perkey-brightness-val');
+      if (valEl) {
+        valEl.textContent = this.perKeyBrightness === 0 ? '0% (Off)' : `${this.perKeyBrightness}%`;
+      }
+      this.keyboardView?.setBrightness(this.perKeyBrightness);
+      this.scheduleDirectPreview();
+    });
+
+    this.root.querySelector<HTMLInputElement>('[data-control="live-direct"]')?.addEventListener('change', (e) => {
+      this.liveDirectPreview = (e.target as HTMLInputElement).checked;
+      if (this.liveDirectPreview) this.scheduleDirectPreview();
+    });
+
+    this.root.querySelector('[data-action="send-direct-now"]')?.addEventListener('click', () => {
+      void this.runBusy(async () => {
+        await this.k631.sendDirectFrame(this.getPerKeyColors('redragon-k631-pro'), this.perKeyBrightness);
+        this.showToast(`Streamed live frame to volatile LED buffer (${this.perKeyBrightness}%).`, 'ok');
+      });
+    });
+
+    this.root.querySelector('[data-action="load-perkey-from-board"]')?.addEventListener('click', () => {
+      void this.runBusy(async () => {
+        const stored =
+          model === 'redragon-k631-pro'
+            ? await this.k631.readPerKeyColors(0)
+            : await this.k530.readPerKeyColors();
+        this.pushUndo(this.getPerKeyColors(model));
+        this.setPerKeyColors(stored, model);
+        this.perKeyBrightness = 100;
+        this.showToast(`Loaded ${Object.keys(stored).length} lit keys from keyboard memory.`, 'ok');
+      });
+    });
+
+    this.root.querySelector('[data-action="save-perkey-to-board"]')?.addEventListener('click', () => {
+      void this.runBusy(async () => {
+        if (model === 'redragon-k631-pro') {
+          this.k631State = await this.k631.savePerKeyColors(
+            this.getPerKeyColors(model),
+            0,
+            this.perKeyBrightness,
+          );
+          this.showToast(`Saved per-key layout (${this.perKeyBrightness}%) to Castor Pro flash & verified!`, 'ok');
+        } else {
+          this.k530State = await this.k530.savePerKeyColors(
+            this.getPerKeyColors(model),
+            this.perKeyBrightness,
+          );
+          this.showToast(`Saved per-key layout (${this.perKeyBrightness}%) to Draconic Custom Mode!`, 'ok');
+        }
+      });
+    });
+
+    // Presets
+    this.root.querySelector('[data-action="save-perkey-preset"]')?.addEventListener('click', () => {
+      const name = window.prompt('Preset name:', 'My Custom Layout');
+      if (!name?.trim()) return;
+      this.presets.save({
+        name: name.trim(),
+        keyboardId: model,
+        kind: 'perkey',
+        perKeyColors: { ...this.getPerKeyColors(model) },
+        perKeyBrightness: this.perKeyBrightness,
+      });
+      this.showToast(`Saved preset "${name.trim()}".`, 'ok');
+    });
+
+    this.root.querySelector<HTMLInputElement>('[data-control="import-preset"]')?.addEventListener('change', async (e) => {
+      const input = e.target as HTMLInputElement;
+      const file = input.files?.[0];
+      if (!file) return;
+      try {
+        const text = await file.text();
+        const saved = this.presets.importFromJson(text, model);
+        this.showToast(`Imported preset "${saved.name}".`, 'ok');
+      } catch (err) {
+        this.showToast(err instanceof Error ? err.message : 'Failed to import JSON.', 'error');
+      } finally {
+        input.value = '';
+      }
+    });
+
+    this.root.querySelectorAll<HTMLButtonElement>('[data-action="load-preset"]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.dataset.presetId;
+        const preset = this.presets.list(model).find((p) => p.id === id);
+        if (!preset) return;
+        if (preset.kind === 'perkey' && preset.perKeyColors) {
+          this.pushUndo(this.getPerKeyColors(model));
+          this.setPerKeyColors({ ...preset.perKeyColors }, model);
+          this.perKeyBrightness = preset.perKeyBrightness ?? 100;
+          this.render(this.hid.getState());
+          this.scheduleDirectPreview();
+          this.showToast(`Loaded "${preset.name}" into Per-Key Studio.`, 'info');
+        } else if (preset.kind === 'hardware' && preset.hardware) {
+          if (model === 'redragon-k631-pro') {
+            this.k631ModeId = preset.hardware.modeId;
+            this.k631Brightness = preset.hardware.brightness;
+            this.k631Speed = preset.hardware.speed;
+            if (preset.hardware.colorIndex !== undefined) this.k631ColorIndex = preset.hardware.colorIndex;
+          } else {
+            this.k530ModeId = preset.hardware.modeId;
+            this.k530Brightness = preset.hardware.brightness;
+            this.k530Speed = preset.hardware.speed;
+            if (preset.hardware.colorHex) this.k530ColorHex = preset.hardware.colorHex;
+            if (preset.hardware.rainbow !== undefined) this.k530Rainbow = preset.hardware.rainbow;
+            if (preset.hardware.direction) this.k530Direction = preset.hardware.direction;
+          }
+          this.activeTab = 'effects';
+          this.render(this.hid.getState());
+          this.showToast(`Loaded "${preset.name}" into Hardware Effects.`, 'info');
+        }
+      });
+    });
+
+    this.root.querySelectorAll<HTMLButtonElement>('[data-action="export-preset"]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.dataset.presetId;
+        const preset = this.presets.list(model).find((p) => p.id === id);
+        if (!preset) return;
+        const json = this.presets.exportPreset(preset);
+        const blob = new Blob([json], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `${preset.name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}.json`;
+        a.click();
+        URL.revokeObjectURL(url);
+      });
+    });
+
+    this.root.querySelectorAll<HTMLButtonElement>('[data-action="delete-preset"]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.dataset.presetId;
+        if (!id) return;
+        this.presets.delete(id);
+        this.showToast('Deleted preset.', 'info');
+      });
+    });
+
+    // Inspector actions
+    this.root.querySelectorAll<HTMLButtonElement>('[data-action="inspect-page"]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const op = Number(btn.dataset.op);
+        const page = Number(btn.dataset.page);
+        void this.runBusy(async () => {
+          const bytes = await this.k631.readPage(op, page);
+          this.lastHexDump = {
+            title: `Flash Page ${formatHex(page)} (op ${formatHex(op, 2)})`,
+            bytes,
+          };
+          this.showToast(`Read 1024 bytes from ${formatHex(page)}.`, 'ok');
+        });
+      });
+    });
+
+    this.root.querySelector<HTMLInputElement>('[data-control="probe-index"]')?.addEventListener('change', (e) => {
+      this.k530ProbeIndex = Math.max(0, Math.min(125, Number((e.target as HTMLInputElement).value) || 0));
+      this.render(this.hid.getState());
+    });
+    this.root.querySelectorAll<HTMLButtonElement>('[data-action="probe-step"]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const delta = Number(btn.dataset.delta);
+        this.k530ProbeIndex = Math.max(0, Math.min(125, this.k530ProbeIndex + delta));
+        this.render(this.hid.getState());
+      });
+    });
+    this.root.querySelector('[data-action="probe-led"]')?.addEventListener('click', () => {
+      void this.runBusy(async () => {
+        await this.k530.probeSingleLed(this.k530ProbeIndex);
+        this.showToast(`Lit Draconic LED index #${this.k530ProbeIndex} white.`, 'info');
+      });
+    });
+
+    this.root.querySelector('[data-action="clear-logs"]')?.addEventListener('click', () => {
+      this.hid.clearLogs();
+    });
+    this.root.querySelector('[data-action="clear-dump"]')?.addEventListener('click', () => {
+      this.lastHexDump = null;
+      this.render(this.hid.getState());
+    });
+    this.root.querySelector('[data-action="copy-dump"]')?.addEventListener('click', () => {
+      if (!this.lastHexDump) return;
+      void navigator.clipboard.writeText(formatHexDump(this.lastHexDump.bytes));
+      this.showToast('Copied hex dump to clipboard.', 'info');
+    });
+    this.root.querySelector('[data-action="copy-diagnostic"]')?.addEventListener('click', () => {
+      if (!state.activeDevice) return;
+      const summary = summarizeHidDevice(state.activeDevice);
+      const payload = {
+        capturedAt: new Date().toISOString(),
+        device: {
+          productName: summary.productName,
+          vendorId: formatHex(summary.vendorId),
+          productId: formatHex(summary.productId),
+          collections: summary.collections.map((c) => ({
+            index: c.index,
+            usagePage: formatHex(c.usagePage),
+            usage: formatHex(c.usage),
+            featureReports: c.featureReports.map((r) => ({ id: formatHex(r.reportId, 2), bytes: r.byteLength })),
+            outputReports: c.outputReports.map((r) => ({ id: formatHex(r.reportId, 2), bytes: r.byteLength })),
+            inputReports: c.inputReports.map((r) => ({ id: formatHex(r.reportId, 2), bytes: r.byteLength })),
+          })),
+        },
+      };
+      void navigator.clipboard.writeText(JSON.stringify(payload, null, 2));
+      this.copyDiagLabel = 'Copied!';
+      this.render(this.hid.getState());
+      window.setTimeout(() => {
+        this.copyDiagLabel = 'Copy Diagnostic JSON';
+        this.render(this.hid.getState());
+      }, 1500);
+    });
+  }
+}
