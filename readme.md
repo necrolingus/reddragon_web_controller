@@ -14,7 +14,7 @@ Built so you never need to install proprietary Windows-only vendor software (esp
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | **Redragon Castor Pro** (`K631RGB-PRO-BRW`) | 65% (68 keys) | SinoWealth 8051 | `0x258A:0x0049` *(verified)* | SinoWealth HID Feature Reports (`0x05`/`0x06`/`0x08`) | Verified Live |
 | **Redragon Draconic** (`K530W-RGB`) | 60% (61 keys) | EVision VS11K09A-1 / Sonix SN32F248B | `0x0C45:0x5004` *(verified)* | EVision / Sonix Stock HID (`0x04` Output/Input) | Verified Live |
-| **Redragon Kumara** (`K552RGB-1`) | TKL (87 keys) | EVision / Sonix SN32 | `0x0C45:0x5004` *(verified)* | EVision / Sonix Stock HID (`0x04` Output/Input) | Ready for Live Test |
+| **Redragon Kumara** (`K552RGB-1`) | TKL (87 keys) | EVision / Sonix SN32 | `0x0C45:0x5004` *(verified)* | EVision / Sonix Stock HID (`0x04` Output/Input) | Verified Live |
 
 Because these two keyboards use completely different microcontrollers and binary protocols, the app is designed around a **pluggable keyboard driver architecture**, making it straightforward to add more Redragon models over time.
 
