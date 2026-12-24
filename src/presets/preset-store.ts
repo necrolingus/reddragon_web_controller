@@ -25,10 +25,65 @@ export interface SavedPreset {
 
 const STORAGE_KEY = 'redragon_web_controller.presets.v1';
 
+export const STARLIGHT_PALETTE = [
+  '#ff2a4b', // bright red
+  '#ff7a00', // vivid orange
+  '#ffe600', // bright yellow
+  '#22ff66', // bright green
+  '#00e5c0', // bright teal
+  '#00d8ff', // vivid cyan
+  '#3b82ff', // bright blue
+  '#a855ff', // vivid purple
+  '#ff38b8', // hot pink
+  '#ffffff', // pure white
+];
+
+/**
+ * Generates a bright, high-contrast static starlight map for any keyboard layout,
+ * avoiding identical colors on immediately adjacent horizontal or vertical keys.
+ */
+export function generateStarlightColors(
+  layout: VisualKeyboardLayout,
+  seed?: number,
+): Record<string, string> {
+  // Simple mulberry32 PRNG (deterministic when seed is provided, random otherwise)
+  let s = (seed ?? Math.floor(Math.random() * 0xffffffff)) >>> 0;
+  const nextRand = () => {
+    s = (s + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(s ^ (s >>> 15), 1 | s);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+
+  const result: Record<string, string> = {};
+  const placed: Array<{ row: number; cx: number; hex: string }> = [];
+
+  for (const key of layout.keys) {
+    const cx = key.x + key.w / 2;
+    const forbidden = new Set<string>();
+    for (const prev of placed) {
+      const sameRowNeighbor = Math.abs(prev.row - key.row) < 0.2 && Math.abs(prev.cx - cx) < 2.2;
+      const aboveNeighbor = key.row - prev.row > 0.5 && key.row - prev.row < 1.5 && Math.abs(prev.cx - cx) < 1.1;
+      if (sameRowNeighbor || aboveNeighbor) {
+        forbidden.add(prev.hex);
+      }
+    }
+
+    const candidates = STARLIGHT_PALETTE.filter((hex) => !forbidden.has(hex));
+    const pool = candidates.length > 0 ? candidates : STARLIGHT_PALETTE;
+    const picked = pool[Math.floor(nextRand() * pool.length)];
+    result[key.id] = picked;
+    placed.push({ row: key.row, cx, hex: picked });
+  }
+
+  return result;
+}
+
 function buildStartersForLayout(layout: VisualKeyboardLayout): SavedPreset[] {
   const workClean: Record<string, string> = {};
   const wasdGaming: Record<string, string> = {};
   const sunset: Record<string, string> = {};
+  const starlight = generateStarlightColors(layout, 0x53746172);
 
   for (const key of layout.keys) {
     if (key.id === 'esc') {
@@ -89,6 +144,15 @@ function buildStartersForLayout(layout: VisualKeyboardLayout): SavedPreset[] {
       createdAt: '2026-12-16T00:00:00.000Z',
       builtIn: true,
       perKeyColors: sunset,
+    },
+    {
+      id: `starter-${layout.id}-starlight`,
+      name: 'Static Starlight',
+      keyboardId: layout.id,
+      kind: 'perkey',
+      createdAt: '2026-12-24T00:00:00.000Z',
+      builtIn: true,
+      perKeyColors: starlight,
     },
   ];
 }

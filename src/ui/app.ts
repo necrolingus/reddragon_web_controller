@@ -24,7 +24,7 @@ import { K530_KEYS, K530_VISUAL_LAYOUT } from '../layouts/k530-60';
 import { K552_KEYS, K552_VISUAL_LAYOUT, type EVisionKey } from '../layouts/k552-tkl';
 import { K631_VISUAL_LAYOUT } from '../layouts/k631-65';
 import type { KeyGroup, VisualKeyboardLayout } from '../layouts/types';
-import { PresetStore, type SavedPreset } from '../presets/preset-store';
+import { generateStarlightColors, PresetStore, type SavedPreset } from '../presets/preset-store';
 import { KeyboardView, type PaintTool } from './keyboard-view';
 import { ToastManager, type ToastKind } from './toast';
 
@@ -795,6 +795,7 @@ export class RedragonStudioApp {
           <button class="btn btn-sm btn-secondary" data-action="paint-zone" data-zone="numbers">Numbers</button>
           <button class="btn btn-sm btn-secondary" data-action="paint-zone" data-zone="modifiers">Modifiers</button>
           ${layout.keys.some((k) => k.groups.includes('nav')) ? `<button class="btn btn-sm btn-secondary" data-action="paint-zone" data-zone="nav">Nav</button>` : ''}
+          <button class="btn btn-sm btn-secondary" data-action="paint-starlight" title="Fill every key with a bright contrasting starlight color (click again to shuffle)">✦ Starlight</button>
           <button class="btn btn-sm btn-ghost" data-action="clear-all-keys">Clear All (Off)</button>
         </div>
 
@@ -1392,6 +1393,15 @@ export class RedragonStudioApp {
         this.render(this.hid.getState());
         this.scheduleDirectPreview();
       });
+    });
+
+    this.root.querySelector('[data-action="paint-starlight"]')?.addEventListener('click', () => {
+      const layout = this.getCurrentLayout(model);
+      this.pushUndo(this.getPerKeyColors(model));
+      this.setPerKeyColors(generateStarlightColors(layout), model);
+      this.render(this.hid.getState());
+      this.scheduleDirectPreview();
+      this.showToast('Generated fresh Static Starlight layout.', 'info');
     });
 
     this.root.querySelector('[data-action="clear-all-keys"]')?.addEventListener('click', () => {
