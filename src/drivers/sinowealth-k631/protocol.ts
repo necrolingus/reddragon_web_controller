@@ -468,6 +468,9 @@ export class K631Protocol {
     out[0x0c] = 0x01;
     out[0x0d] = 21;
     out[0x0e] = 0x20 + frame;
+    // Set Self-Define hardware brightness (offset 0x59 for frame 0) to max (4) so 24-bit RGB scaling matches Live Preview
+    const frameBrightOff = 0x59 + 2 * frame;
+    out[frameBrightOff] = (out[frameBrightOff] & 0xf0) | (brightnessPct <= 0 ? 0 : 4);
 
     await this.writePage(0x03, K631_PAGES.settings, out, 'Activate Self-Define per-key mode (0xC600)');
     await sleep(30);
