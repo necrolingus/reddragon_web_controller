@@ -33,18 +33,18 @@ type KeyboardModelId = 'redragon-k631-pro' | 'redragon-k530w-rgb' | 'redragon-k5
 type EVisionModelId = 'redragon-k530w-rgb' | 'redragon-k552-tkl';
 
 const QUICK_SWATCHES = [
-  '#ff0000',
-  '#ff6600',
-  '#ffee00',
-  '#00ff00',
-  '#00ffcc',
-  '#00ccff',
-  '#0044ff',
-  '#9900ff',
-  '#ff00aa',
-  '#ffffff',
-  '#888888',
-  '#000000',
+  '#ff0000', // Pure Red
+  '#ff6600', // Orange
+  '#ffff00', // Pure Yellow
+  '#00ff00', // Pure Green
+  '#00ffaa', // Teal
+  '#00ffff', // Pure Cyan
+  '#0000ff', // Pure Blue
+  '#8800ff', // Purple
+  '#ff00ff', // Pure Magenta
+  '#ffffff', // Pure White
+  '#888888', // Dim White
+  '#000000', // Off
 ];
 
 function escapeHtml(str: string): string {
@@ -104,7 +104,7 @@ export class RedragonStudioApp {
   private k530Speed = 2;
   private k530Direction: 'left' | 'right' = 'left';
   private k530Rainbow = false;
-  private k530ColorHex = '#ef4444';
+  private k530ColorHex = '#ff0000';
 
   // Per-Key Studio state (scoped per keyboard model)
   private perKeyByModel: Record<KeyboardModelId, Record<string, string>> = {
@@ -115,7 +115,7 @@ export class RedragonStudioApp {
   private undoStack: Array<Record<string, string>> = [];
   private redoStack: Array<Record<string, string>> = [];
   private strokeStartSnapshot: Record<string, string> | null = null;
-  private brushColor = '#ef4444';
+  private brushColor = '#ff0000';
   private activeTool: PaintTool = 'brush';
   private perKeyBrightness = 100; // 0..100 in 10% increments (non-destructive RGB scaling)
   private liveDirectPreview = true;

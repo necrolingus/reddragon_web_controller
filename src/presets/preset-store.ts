@@ -28,13 +28,13 @@ const STORAGE_KEY = 'redragon_web_controller.presets.v1';
 export const STARLIGHT_PALETTE = [
   '#ff0000', // pure red
   '#ff6600', // vivid orange
-  '#ffee00', // bright yellow
+  '#ffff00', // pure yellow
   '#00ff00', // pure green
-  '#00ffcc', // bright teal
-  '#00ccff', // vivid cyan
-  '#0044ff', // rich blue
-  '#9900ff', // vivid purple
-  '#ff00aa', // hot pink
+  '#00ffaa', // bright teal
+  '#00ffff', // pure cyan
+  '#0000ff', // pure blue
+  '#8800ff', // vivid purple
+  '#ff00ff', // pure magenta
   '#ffffff', // pure white
 ];
 
