@@ -526,50 +526,30 @@ export class RedragonStudioApp {
           <div class="control-block ${!modeSpec.supportsSpeed ? 'is-disabled' : ''}">
             <div class="control-label">
               <span>Animation Speed</span>
-              <span class="mono">${modeSpec.supportsSpeed ? `${this.k631Speed + 1} / 5` : 'N/A for Static'}</span>
+              <span class="mono">${modeSpec.supportsSpeed ? `${this.k631Speed + 1} / 5` : 'N/A'}</span>
             </div>
             <input type="range" min="0" max="4" step="1" value="${this.k631Speed}" data-control="k631-speed" ${!modeSpec.supportsSpeed ? 'disabled' : ''} />
             <div class="range-ticks mono"><span>Slow</span><span>2</span><span>3</span><span>4</span><span>Fast</span></div>
           </div>
 
-          <div class="control-block ${!modeSpec.supportsColor ? 'is-disabled' : ''}">
-            <div class="control-label">
-              <span>Firmware Palette Color</span>
-              <span class="small muted">
-                ${
-                  !modeSpec.supportsColor
-                    ? 'Fixed rainbow effect'
-                    : this.k631ColorIndex === K631_MULTICOLOUR_INDEX
-                      ? 'Multicolour'
-                      : (K631_PALETTE[this.k631ColorIndex]?.name ?? 'Custom')
-                }
-              </span>
-            </div>
-            <div class="palette-row">
-              ${K631_PALETTE.map(
-                (p) => `
-                <button
-                  type="button"
-                  class="swatch-btn ${this.k631ColorIndex === p.index ? 'is-selected' : ''}"
-                  style="--swatch: ${p.hex}"
-                  title="${p.name}"
-                  data-action="select-k631-palette"
-                  data-color-index="${p.index}"
-                  ${!modeSpec.supportsColor ? 'disabled' : ''}
-                ></button>
-              `,
-              ).join('')}
-              <button
-                type="button"
-                class="swatch-btn swatch-multi ${this.k631ColorIndex === K631_MULTICOLOUR_INDEX ? 'is-selected' : ''}"
-                title="Multicolour"
-                data-action="select-k631-palette"
-                data-color-index="${K631_MULTICOLOUR_INDEX}"
-                ${!modeSpec.supportsColor ? 'disabled' : ''}
-              >RGB</button>
-            </div>
-            <p class="small muted">Built-in modes use the 7-color firmware palette + Multicolour. For full 24-bit per-key colors, use <strong>Per-Key Studio</strong>.</p>
-          </div>
+          ${this.renderModeColorControl({
+            supported: modeSpec.supportsColor,
+            isMulticolour: this.k631ColorIndex === K631_MULTICOLOUR_INDEX,
+            activeLabel:
+              this.k631ColorIndex === K631_MULTICOLOUR_INDEX
+                ? 'Multicolour'
+                : (K631_PALETTE[this.k631ColorIndex]?.name ?? 'Custom'),
+            swatches: K631_PALETTE.map((p) => ({
+              key: String(p.index),
+              hex: p.hex,
+              title: p.name,
+              selected: this.k631ColorIndex === p.index,
+            })),
+            swatchAction: 'select-k631-palette',
+            rgbAction: 'select-k631-palette',
+            rgbValue: String(K631_MULTICOLOUR_INDEX),
+            hint: 'Built-in modes use the 7-color firmware palette + Multicolour. For full 24-bit per-key colors, use <strong>Per-Key Studio</strong>.',
+          })}
 
           <div class="action-stack">
             <button type="button" class="btn btn-primary btn-lg" data-action="apply-k631-mode" ${!connected || this.busy ? 'disabled' : ''}>
@@ -651,37 +631,26 @@ export class RedragonStudioApp {
             </div>
           </div>
 
-          <div class="control-block ${!modeSpec.supportsColor ? 'is-disabled' : ''}">
-            <div class="control-label">
-              <span>24-Bit Mode Color</span>
-              <label class="toggle-inline small">
-                <input type="checkbox" data-control="k530-rainbow" ${this.k530Rainbow ? 'checked' : ''} ${!modeSpec.supportsColor ? 'disabled' : ''} />
-                <span>Rainbow / Random</span>
-              </label>
-            </div>
-            <div class="tool-group">
-              <label class="color-picker-pill">
-                <input type="color" value="${escapeHtml(this.k530ColorHex)}" data-control="k530-color" ${!modeSpec.supportsColor || this.k530Rainbow ? 'disabled' : ''} />
-                <span class="mono">${escapeHtml(this.k530ColorHex.toUpperCase())}</span>
-              </label>
-              <div class="mini-swatches">
-                ${QUICK_SWATCHES.slice(0, 10)
-                  .map(
-                    (hex) => `
-                  <button
-                    type="button"
-                    class="mini-swatch ${!this.k530Rainbow && this.k530ColorHex.toLowerCase() === hex ? 'is-selected' : ''}"
-                    style="--swatch: ${hex}"
-                    data-action="pick-k530-swatch"
-                    data-hex="${hex}"
-                    ${!modeSpec.supportsColor ? 'disabled' : ''}
-                  ></button>
-                `,
-                  )
-                  .join('')}
-              </div>
-            </div>
-          </div>
+          ${this.renderModeColorControl({
+            supported: modeSpec.supportsColor,
+            isMulticolour: this.k530Rainbow,
+            activeLabel: this.k530Rainbow
+              ? 'Multicolour'
+              : (K631_PALETTE.find((p) => p.hex.toLowerCase() === this.k530ColorHex.toLowerCase())?.name ??
+                this.k530ColorHex.toUpperCase()),
+            swatches: K631_PALETTE.map((p) => ({
+              key: p.hex,
+              hex: p.hex,
+              title: p.name,
+              selected: !this.k530Rainbow && this.k530ColorHex.toLowerCase() === p.hex.toLowerCase(),
+            })),
+            swatchAction: 'pick-k530-swatch',
+            rgbAction: 'select-k530-rgb',
+            rgbValue: 'rgb',
+            customColorHex: this.k530ColorHex,
+            customColorControl: 'k530-color',
+            hint: 'Pick any quick swatch, <strong>RGB</strong> (multicolour), or a custom 24-bit color.',
+          })}
 
           <div class="action-stack">
             <button type="button" class="btn btn-primary btn-lg" data-action="apply-k530-mode" ${!connected || this.busy ? 'disabled' : ''}>
@@ -693,6 +662,81 @@ export class RedragonStudioApp {
             <p class="small muted">Sends EVision Command <code>0x06</code> over Report <code>0x04</code> (auto-saved onboard; keeps Bluetooth untouched).</p>
           </div>
         </section>
+      </div>
+    `;
+  }
+
+  /**
+   * Shared Mode Color control used across all keyboards (fixed-palette & 24-bit RGB)
+   * so swatches, the gradient RGB button, and custom color picker share one consistent UI.
+   */
+  private renderModeColorControl(opts: {
+    supported: boolean;
+    isMulticolour: boolean;
+    activeLabel: string;
+    swatches: Array<{ key: string; hex: string; title: string; selected: boolean }>;
+    swatchAction: string;
+    rgbAction: string;
+    rgbValue: string;
+    customColorHex?: string;
+    customColorControl?: string;
+    hint: string;
+  }): string {
+    const isCustomSelected =
+      Boolean(opts.customColorHex) &&
+      !opts.isMulticolour &&
+      !opts.swatches.some((s) => s.selected);
+
+    return `
+      <div class="control-block ${!opts.supported ? 'is-disabled' : ''}">
+        <div class="control-label">
+          <span>Mode Color</span>
+          <span class="small muted">${opts.supported ? escapeHtml(opts.activeLabel) : 'Fixed by effect'}</span>
+        </div>
+        <div class="palette-row">
+          ${opts.swatches
+            .map(
+              (s) => `
+            <button
+              type="button"
+              class="swatch-btn ${s.selected ? 'is-selected' : ''}"
+              style="--swatch: ${s.hex}"
+              title="${escapeHtml(s.title)}"
+              data-action="${opts.swatchAction}"
+              data-color-value="${escapeHtml(s.key)}"
+              ${!opts.supported ? 'disabled' : ''}
+            ></button>
+          `,
+            )
+            .join('')}
+          <button
+            type="button"
+            class="swatch-btn swatch-multi ${opts.isMulticolour ? 'is-selected' : ''}"
+            title="Multicolour / Rainbow"
+            data-action="${opts.rgbAction}"
+            data-color-value="${escapeHtml(opts.rgbValue)}"
+            ${!opts.supported ? 'disabled' : ''}
+          >RGB</button>
+        </div>
+        ${
+          opts.customColorHex && opts.customColorControl
+            ? `
+              <div class="custom-color-row">
+                <label class="color-picker-pill ${isCustomSelected ? 'is-selected' : ''}" title="Pick any custom 24-bit RGB color">
+                  <input
+                    type="color"
+                    value="${escapeHtml(opts.customColorHex)}"
+                    data-control="${opts.customColorControl}"
+                    ${!opts.supported ? 'disabled' : ''}
+                  />
+                  <span>Custom</span>
+                  <span class="mono">${escapeHtml(opts.customColorHex.toUpperCase())}</span>
+                </label>
+              </div>
+            `
+            : ''
+        }
+        <p class="small muted">${opts.hint}</p>
       </div>
     `;
   }
@@ -1148,7 +1192,7 @@ export class RedragonStudioApp {
     });
     this.root.querySelectorAll<HTMLButtonElement>('[data-action="select-k631-palette"]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        this.k631ColorIndex = Number(btn.dataset.colorIndex);
+        this.k631ColorIndex = Number(btn.dataset.colorValue);
         this.render(this.hid.getState());
       });
     });
@@ -1187,18 +1231,26 @@ export class RedragonStudioApp {
         this.render(this.hid.getState());
       });
     });
-    this.root.querySelector<HTMLInputElement>('[data-control="k530-rainbow"]')?.addEventListener('change', (e) => {
-      this.k530Rainbow = (e.target as HTMLInputElement).checked;
+    this.root.querySelector('[data-action="select-k530-rgb"]')?.addEventListener('click', () => {
+      this.k530Rainbow = true;
       this.render(this.hid.getState());
     });
     this.root.querySelector<HTMLInputElement>('[data-control="k530-color"]')?.addEventListener('input', (e) => {
       this.k530ColorHex = (e.target as HTMLInputElement).value;
+      const wasRainbow = this.k530Rainbow;
+      this.k530Rainbow = false;
       const hexSpan = this.root.querySelector('.controls-card .color-picker-pill .mono');
       if (hexSpan) hexSpan.textContent = this.k530ColorHex.toUpperCase();
+      if (wasRainbow) {
+        this.render(this.hid.getState());
+      }
+    });
+    this.root.querySelector<HTMLInputElement>('[data-control="k530-color"]')?.addEventListener('change', () => {
+      this.render(this.hid.getState());
     });
     this.root.querySelectorAll<HTMLButtonElement>('[data-action="pick-k530-swatch"]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        const hex = btn.dataset.hex;
+        const hex = btn.dataset.colorValue;
         if (!hex) return;
         this.k530ColorHex = hex;
         this.k530Rainbow = false;
