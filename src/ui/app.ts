@@ -33,17 +33,17 @@ type KeyboardModelId = 'redragon-k631-pro' | 'redragon-k530w-rgb' | 'redragon-k5
 type EVisionModelId = 'redragon-k530w-rgb' | 'redragon-k552-tkl';
 
 const QUICK_SWATCHES = [
-  '#ef4444',
-  '#f97316',
-  '#f59e0b',
-  '#22c55e',
-  '#14b8a6',
-  '#38bdf8',
-  '#3b82f6',
-  '#8b5cf6',
-  '#ec4899',
+  '#ff0000',
+  '#ff6600',
+  '#ffee00',
+  '#00ff00',
+  '#00ffcc',
+  '#00ccff',
+  '#0044ff',
+  '#9900ff',
+  '#ff00aa',
   '#ffffff',
-  '#94a3b8',
+  '#888888',
   '#000000',
 ];
 

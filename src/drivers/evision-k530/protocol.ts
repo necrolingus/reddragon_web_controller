@@ -1,6 +1,6 @@
+import { hexToLedRgb, ledRgbToHex } from '../../core/color';
 import type { HidManager } from '../../core/hid-manager';
 import type { EVisionKey } from '../../layouts/k552-tkl';
-import { hexToRgb, rgbToHex } from '../sinowealth-k631/protocol';
 
 /**
  * EVision / Sonix (VID 0x0C45 / PID 0x5004, Usage Page 0xFF1C / Usage 0x0092)
@@ -185,7 +185,7 @@ export class EVisionK530Protocol {
       const speed = Math.max(0, Math.min(4, 4 - Math.min(4, rawSpeed)));
       const direction: 'left' | 'right' = reply[10] === 0xff ? 'left' : 'right';
       const rainbow = reply[11] === 1;
-      const colorHex = rgbToHex({ r: reply[12], g: reply[13], b: reply[14] });
+      const colorHex = ledRgbToHex(reply[12], reply[13], reply[14]);
 
       return {
         isPerKey: modeId === EVISION_MODE_CUSTOM,
@@ -205,7 +205,7 @@ export class EVisionK530Protocol {
    */
   async setHardwareMode(params: EVisionSetModeParams): Promise<EVisionBoardState> {
     return this.enqueue(async () => {
-      const { r, g, b } = hexToRgb(params.colorHex);
+      const { r, g, b } = hexToLedRgb(params.colorHex, 100);
       const brightness = Math.max(0, Math.min(4, params.brightness | 0));
       const fwSpeed = Math.max(0, Math.min(4, 4 - Math.max(0, Math.min(4, params.speed | 0))));
       const dirByte = params.direction === 'left' ? 0xff : 0x00;
@@ -270,7 +270,7 @@ export class EVisionK530Protocol {
         const g = raw[ledIdx * 3 + 1];
         const b = raw[ledIdx * 3 + 2];
         if (r || g || b) {
-          result[key.id] = rgbToHex({ r, g, b });
+          result[key.id] = ledRgbToHex(r, g, b);
         }
       }
       return result;
@@ -289,19 +289,18 @@ export class EVisionK530Protocol {
   ): Promise<EVisionBoardState> {
     return this.enqueue(async () => {
       const clampedPct = Math.max(0, Math.min(100, brightnessPct));
-      const scale = clampedPct / 100;
       const totalBytes = EVISION_LED_COUNT * 3; // 378
       const raw = new Uint8Array(totalBytes);
 
       for (const key of keys) {
         const hex = keyColors[key.id];
         if (!hex) continue;
-        const { r, g, b } = hexToRgb(hex);
+        const { r, g, b } = hexToLedRgb(hex, clampedPct);
         const off = key.ledIndex * 3;
         if (off + 2 < totalBytes) {
-          raw[off] = Math.round(r * scale);
-          raw[off + 1] = Math.round(g * scale);
-          raw[off + 2] = Math.round(b * scale);
+          raw[off] = r;
+          raw[off + 1] = g;
+          raw[off + 2] = b;
         }
       }
 

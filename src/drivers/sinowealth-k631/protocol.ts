@@ -1,3 +1,4 @@
+import { hexToLedRgb, ledRgbToHex } from '../../core/color';
 import type { RgbColor } from '../../core/driver';
 import type { HidManager } from '../../core/hid-manager';
 import { K631_KEYS, K631_KEY_BY_TABLE } from '../../layouts/k631-65';
@@ -367,7 +368,6 @@ export class K631Protocol {
    * `brightnessPct` (0..100) scales RGB non-destructively.
    */
   async sendDirectFrame(keyColors: Record<string, string>, brightnessPct = 100): Promise<void> {
-    const scale = Math.max(0, Math.min(100, brightnessPct)) / 100;
     const buf = new Uint8Array(381);
     buf[0] = 0x0a;
     buf[1] = 0x7a;
@@ -376,17 +376,17 @@ export class K631Protocol {
     for (const key of K631_KEYS) {
       const hex = keyColors[key.id];
       if (!hex) continue;
-      const { r, g, b } = hexToRgb(hex);
+      const { r, g, b } = hexToLedRgb(hex, brightnessPct);
       const off = 3 + key.slot * 3;
       if (off + 2 < buf.length) {
-        buf[off] = Math.round(r * scale);
-        buf[off + 1] = Math.round(g * scale);
-        buf[off + 2] = Math.round(b * scale);
+        buf[off] = r;
+        buf[off + 1] = g;
+        buf[off + 2] = b;
       }
     }
 
     return this.enqueue(async () => {
-      await this.safeSendFeature(0x08, buf, `Direct live LED frame (Report 0x08, ${Math.round(scale * 100)}%)`);
+      await this.safeSendFeature(0x08, buf, `Direct live LED frame (Report 0x08, ${Math.round(Math.max(0, Math.min(100, brightnessPct)))}%)`);
     });
   }
 
@@ -406,7 +406,7 @@ export class K631Protocol {
       const g = combined[(frame * 3 + 1) * LED_SLOTS + idx];
       const bVal = combined[(frame * 3 + 2) * LED_SLOTS + idx];
       if (r || g || bVal) {
-        result[key.id] = rgbToHex({ r, g, b: bVal });
+        result[key.id] = ledRgbToHex(r, g, bVal);
       }
     }
     return result;
@@ -421,7 +421,6 @@ export class K631Protocol {
     frame = 0,
     brightnessPct = 100,
   ): Promise<K631BoardState> {
-    const scale = Math.max(0, Math.min(100, brightnessPct)) / 100;
     const existingA = await this.readPage(0x84, K631_PAGES.frame1);
     const existingB = await this.readPage(0x84, K631_PAGES.frame2);
     const combined = new Uint8Array(2048);
@@ -437,11 +436,11 @@ export class K631Protocol {
     for (const key of K631_KEYS) {
       const hex = keyColors[key.id];
       if (!hex) continue;
-      const { r, g, b } = hexToRgb(hex);
+      const { r, g, b } = hexToLedRgb(hex, brightnessPct);
       if (key.table >= 0 && key.table < LED_SLOTS) {
-        combined[(frame * 3 + 0) * LED_SLOTS + key.table] = Math.round(r * scale);
-        combined[(frame * 3 + 1) * LED_SLOTS + key.table] = Math.round(g * scale);
-        combined[(frame * 3 + 2) * LED_SLOTS + key.table] = Math.round(b * scale);
+        combined[(frame * 3 + 0) * LED_SLOTS + key.table] = r;
+        combined[(frame * 3 + 1) * LED_SLOTS + key.table] = g;
+        combined[(frame * 3 + 2) * LED_SLOTS + key.table] = b;
       }
     }
 
