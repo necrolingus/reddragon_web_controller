@@ -125,7 +125,8 @@ export class RedragonStudioApp {
   // UI feedback & Inspector state
   private busy = false;
   private toasts = new ToastManager();
-  private lastHexDump: { title: string; bytes: Uint8Array } | null = null;
+  private lastHexDump: { title: string; bytes: Uint8Array; diffSummary?: string } | null = null;
+  private prevFeatureSnapshots = new Map<number, Uint8Array>();
   private copyDiagLabel = 'Copy Diagnostic JSON';
   private k530ProbeIndex = 21;
 
@@ -150,6 +151,8 @@ export class RedragonStudioApp {
         this.k631State = null;
         this.k530State = null;
         this.evisionLayoutOverride = null;
+        this.prevFeatureSnapshots.clear();
+        this.lastHexDump = null;
         this.k631.resetBackup();
         this.undoStack = [];
         this.redoStack = [];
@@ -916,6 +919,41 @@ export class RedragonStudioApp {
                 </dl>
 
                 ${
+                  !connected && summary
+                    ? (() => {
+                        const vendorFeatures = Array.from(
+                          new Map(
+                            summary.collections
+                              .filter((c) => c.usagePage >= 0xff00)
+                              .flatMap((c) => c.featureReports)
+                              .map((r) => [r.reportId, r]),
+                          ).values(),
+                        ).sort((a, b) => a.reportId - b.reportId);
+                        if (vendorFeatures.length === 0) return '';
+                        return `
+                          <div class="subsection">
+                            <h3>Read-Only Feature Reports (Auto Byte-Diff)</h3>
+                            <p class="small muted">Calls <code>receiveFeatureReport()</code> only (zero writes). Read once for a baseline, press an <code>Fn</code> combo on the keyboard, then read again to see which bytes changed.</p>
+                            <div class="btn-row">
+                              ${vendorFeatures
+                                .map(
+                                  (r) =>
+                                    `<button class="btn btn-sm btn-secondary mono" data-action="read-raw-feature" data-report-id="${r.reportId}" ${this.busy ? 'disabled' : ''}>Read ${formatHex(r.reportId, 2)} (${r.byteLength}B)</button>`,
+                                )
+                                .join('')}
+                              ${
+                                this.prevFeatureSnapshots.size > 0
+                                  ? `<button class="btn btn-sm btn-ghost" data-action="reset-feature-diff">Reset Diff</button>`
+                                  : ''
+                              }
+                            </div>
+                          </div>
+                        `;
+                      })()
+                    : ''
+                }
+
+                ${
                   connected && model === 'redragon-k631-pro'
                     ? `
                       <div class="subsection">
@@ -988,6 +1026,11 @@ export class RedragonStudioApp {
                     <button class="btn btn-sm btn-ghost" data-action="clear-dump">Dismiss</button>
                   </div>
                 </div>
+                ${
+                  this.lastHexDump.diffSummary
+                    ? `<div class="diff-banner mono">${escapeHtml(this.lastHexDump.diffSummary)}</div>`
+                    : ''
+                }
                 <pre class="hexdump">${escapeHtml(formatHexDump(this.lastHexDump.bytes))}</pre>
               </section>
             `
@@ -1552,6 +1595,51 @@ export class RedragonStudioApp {
         this.presets.delete(id);
         this.showToast('Deleted preset.', 'info');
       });
+    });
+
+    // Generic read-only feature report reader + byte diff
+    this.root.querySelectorAll<HTMLButtonElement>('[data-action="read-raw-feature"]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const reportId = Number(btn.dataset.reportId);
+        void this.runBusy(async () => {
+          const bytes = await this.hid.receiveFeatureReport(reportId);
+          if (!bytes) {
+            throw new Error(`receiveFeatureReport(${formatHex(reportId, 2)}) failed — device may require a command handshake first.`);
+          }
+          const prev = this.prevFeatureSnapshots.get(reportId);
+          let diffSummary = 'Baseline captured — press an Fn lighting key on the keyboard and read again to diff.';
+          if (prev) {
+            const changes: string[] = [];
+            const len = Math.max(prev.length, bytes.length);
+            for (let i = 0; i < len; i++) {
+              const a = prev[i];
+              const b = bytes[i];
+              if (a !== b) {
+                const aHex = a === undefined ? '--' : a.toString(16).toUpperCase().padStart(2, '0');
+                const bHex = b === undefined ? '--' : b.toString(16).toUpperCase().padStart(2, '0');
+                changes.push(`0x${i.toString(16).toUpperCase().padStart(2, '0')}: ${aHex} → ${bHex}`);
+              }
+            }
+            diffSummary =
+              changes.length === 0
+                ? `Diff vs previous Read ${formatHex(reportId, 2)}: No bytes changed.`
+                : `Diff vs previous Read ${formatHex(reportId, 2)} (${changes.length} byte${changes.length === 1 ? '' : 's'} changed): ${changes.slice(0, 24).join(', ')}${changes.length > 24 ? ` … (+${changes.length - 24} more)` : ''}`;
+          }
+          this.prevFeatureSnapshots.set(reportId, new Uint8Array(bytes));
+          this.lastHexDump = {
+            title: `Feature Report ${formatHex(reportId, 2)}`,
+            bytes,
+            diffSummary,
+          };
+          this.showToast(`Read ${bytes.length} bytes from Feature Report ${formatHex(reportId, 2)}.`, 'ok');
+        });
+      });
+    });
+
+    this.root.querySelector('[data-action="reset-feature-diff"]')?.addEventListener('click', () => {
+      this.prevFeatureSnapshots.clear();
+      this.showToast('Cleared feature report diff baselines.', 'info');
+      this.render(this.hid.getState());
     });
 
     // Inspector actions
